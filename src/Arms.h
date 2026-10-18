@@ -96,6 +96,8 @@ namespace arms
     // hit) when what it shows is no longer true (the blades were drawn again).
     bool clipPlaying(Character* c, Clip k);
     void stopClip(Character* c, Clip k);
+    // The guard clip the current block picked (its registry name), "-" for none (probe P28). Main loop.
+    const char* blockClipName(Character* c);
     // A hit landed on this fighter (combat thread): a playing clip gives way.
     // So do swings and blocks that start during a clip (checked by the pose hook).
     void clipHit(Character* c);
@@ -116,6 +118,8 @@ namespace arms
         bool inCombat;
         bool running;
         bool moving;            // Character::getMovementSpeed > 1 (walking up counts)
+        float speed;            // CharMovement::currentSpeed (running = above 0.85 x maxSpeed), for the run hold's log lines
+        float maxSpeed;         // CharMovement::maxSpeed
         bool foreign;           // another plugin's swing or block plays on the body (Foreign.h)
         int rank;               // the fighter's rank (stance::Info::tier, 0-5): its one idle stance
         int attackClip;         // -1: none
@@ -125,8 +129,13 @@ namespace arms
         bool parryBack;         // that parry was against an attacker behind: the second blade's back guard
         bool blockHitBack;      // that blocked hit came from behind: the main blade's back guard
         int blockDir;           // the blow's CutDirection while blocking (block technique, else the attacker's), -1: unknown
+        float blockFaceDeg;     // while blocking: the attacker off the fighter's facing, signed (+ left), 999: unknown
         double nowMs;           // defense::clockMs() of this frame
         int reacting;           // REACT_NONE, REACT_STAGGER, REACT_DOWN (Visual.cpp reactingOf)
+        // For the pose_jump / game_spin lines (probe P29): the game's animations on the body this frame
+        // ("name:weight:time01;" by weight, the strongest four) and the technique ("record id|track"), "" when none.
+        char anims[224];
+        char tech[112];
     };
     void setFrame(Character* c, const FrameInput& in);
     // The game plays a reaction on the body. STAGGER (combatState STUMBLE): the stance and the run hold give
@@ -134,6 +143,8 @@ namespace arms
     // every clip gives way and only the plain mirror of the left arm and Prop1 is written (LEFTY: no whole-body mirror),
     // so the second blade stays in the left hand while the game (or physics) moves the body.
     enum Reacting { REACT_NONE = 0, REACT_STAGGER = 1, REACT_DOWN = 2 };
+    // FrameInput::blockDir of a dodge: no block clip (the game's dodge plays)
+    const int BLOCK_DIR_DODGE = -2;
     void setReacting(Character* c, int level);              // main loop: the left-handers (LEFTY goes through setMode)
     void emitClipLog();                                    // main loop: the lines the pose hook queued
     // The pose engine's time since the last call (ms), its longest single update, how many updates

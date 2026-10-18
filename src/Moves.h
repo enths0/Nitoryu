@@ -104,7 +104,9 @@ namespace moves
             || clip == arms::CLIP_TWIN_SHEAR || clip == arms::CLIP_HEAD_WRAP
             || clip == arms::CLIP_FIGURE_EIGHT || clip == arms::CLIP_THREE_CUTS
             // both blades cutting over a stepping base: no spotShift, the travel is the base's own
-            || clip == arms::CLIP_TWIN_BODY_CUT || clip == arms::CLIP_TWO_STEP;
+            || clip == arms::CLIP_TWIN_BODY_CUT || clip == arms::CLIP_TWO_STEP
+            // the mid-range attacks of both blades
+            || clip == arms::CLIP_BIG_CHOP_2 || clip == arms::CLIP_OUR_RENGEKI || clip == arms::CLIP_ADVANCING_THREE;
     }
 
     // The clips on the running base (the Dash, the spin): their tail wins over anything but a block (Visual.cpp)
@@ -122,10 +124,20 @@ namespace moves
             || clip == arms::CLIP_OFF_LEG_CUT || clip == arms::CLIP_X_CUT || clip == arms::CLIP_TWIN_SWEEP
             || clip == arms::CLIP_TWIN_SHEAR;
     }
-    inline bool rootTravel(int clip) { return longTail(clip) || spotShift(clip); }
+    // The clips whose exported root is only the offset from the base's travel (ClipsGen.h NITORYU_L3_TRAVEL). From
+    // the table, never a hand list: a clip without an offset root carries the base's whole travel, and adding that
+    // to the game's moves the fighter twice as far.
+    inline bool ownTravel(int clip)
+    {
+#define NITORYU_TRAVEL_IS(e) || clip == arms::e
+        return false NITORYU_L3_TRAVEL(NITORYU_TRAVEL_IS);
+#undef NITORYU_TRAVEL_IS
+    }
+    // longTail and spotShift are all `travel_offset` clips too; kept for what else they mean
+    inline bool rootTravel(int clip) { return ownTravel(clip) || longTail(clip) || spotShift(clip); }
     // ... and the root's sideways offset too: the spin's drift (the side step and the curve back), the shift over the
-    // feet of the clips from the spot; 0 at both ends
-    inline bool sideTravel(int clip) { return clip == arms::CLIP_SPIN || spotShift(clip); }
+    // feet of the clips from the spot, the step cut's sway; 0 at both ends
+    inline bool sideTravel(int clip) { return clip == arms::CLIP_SPIN || spotShift(clip) || clip == arms::CLIP_STEP_CUT; }
 
     // The dual sheathes: when each blade is home in its sheath and the clip's length, seconds of game time
     // from the clip's start. The chiburi is the flick plus the whole sheathe. The blades go home on the

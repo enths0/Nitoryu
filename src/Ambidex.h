@@ -2,9 +2,9 @@
 //
 // A is per character. It is seeded at AMB_SEED x the best allowed weapon skill
 // the first time it is needed (stats window, dual stance), grows only in dual
-// stance: 0.5 x the raw XP amount vanilla gives the weapon skill in each xpMelee,
-// x clamp(1 + (S - A)/50, 0.25, 2), applied through vanilla's increaseStat at A's
-// own level (each level slower than the last, as for any skill),
+// stance: every impact trains it the way xpMelee trains a weapon skill, at A's
+// own level against the opponent, x 0.5 x AMB_XP_SHARE and the deed factors, applied
+// through vanilla's increaseStat (each level slower than the last, as for any skill),
 // and is saved in the character's STATS GameData (fdata "NIT_ambidexterity")
 // through CharStats::serialise / updateStats, so saves, loads and Import keep it.
 // Off-hand exchanges (an off-hand impact, or an off-hand parry) give their
@@ -53,11 +53,10 @@ namespace ambidex
     // hitByMeleeAttack: the attacker's xpMelee follows the victim's hit on the
     // same thread; remember whether that impact was the off hand's.
     void noteImpact(Character* attacker, CombatTechniqueData* attack, bool offHand);
+    // After every impact (the original hitByMeleeAttack returned `result`, a HitMaterialType): trains the
+    // attacker's and the victim's Dual Wielding.
+    void onImpact(Character* victim, Character* attacker, CombatTechniqueData* attack, int result);
 
     // Main loop, per drawn dual fighter: the rank-up moment of a player character.
     void noteRank(Character* c);
-
-    // Main loop, per dual fighter: the weapon skills' gains made outside our xpMelee hook (another plugin
-    // that replaced xpMelee) train Dual Wielding too.
-    void watchWeaponXp(Character* c);
 }

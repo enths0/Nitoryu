@@ -12,7 +12,9 @@
 //     a heading inside the page; text key mcm.h.<id>
 // X(page, "ini section", "ini key", kind, "default", lowest, highest, decimals, restart, "choices", "label", "tooltip")
 //     page:    0 = "Nitoryu", 1 = "Nitoryu: extra" (what few players touch)
-//     kind:    T toggle (1/0), I whole number, N number, C choice, S text
+//     kind:    T toggle (1/0), I whole number, N number, C choice, S text,
+//              L one item of a list key, as a toggle: on = the number `lowest` is in the list (several rows share
+//              the key, one per item); default "1"/"0"; text keys mcm.<section>.<key>.<item> and .<item>.tip
 //     restart: 1 = the row is marked "after a restart" even though the settings table reloads its key
 //              (a key that is not in SettingsDef.h is read once at start and is always marked)
 //     choices: C only, "value=Label|value=Label"; text key mcm.<section>.<key>.<value>
@@ -26,8 +28,32 @@
 
 #define NITORYU_MCM_ROWS(H, X)     H(0, "main", "Main")     X(0, "Main", "only_my_strikes", T, "1", 0, 1, 0, 0, "", "Only Nitoryu strikes",       "A fighter with two blades attacks only with Nitoryu's own strikes. Off = the game's swings and other mods' moves are mixed in, mirrored onto the left arm")     \
     H(0, "anim_run", "Animations: run") \
-    X(0, "Animations", "run_style", C, "3", 0, 0, 0, 0, "0=Current|1=Stance 1|2=Stance 2|3=Stance 3|4=Stance 1 or 3", "Run style", \
-      "Current = the blades trail over the game legs. Stances 1-3 lean deep and move the whole body. Stance 1 or 3 = one of the two per fighter") \
+    X(0, "Animations", "run_stances", L, "0", 1, 1, 0, 0, "", "Stance 1", \
+      "The left arm thrown back, its blade trailing low; the whole body leans deep. Tick several: each fighter gets one of them, always the same one. None ticked = Stance 4") \
+    X(0, "Animations", "run_stances", L, "0", 2, 2, 0, 0, "", "Stance 2", \
+      "The right blade dragging behind, the left at the shoulder; the whole body leans deep. Tick several: each fighter gets one of them, always the same one. None ticked = Stance 4") \
+    X(0, "Animations", "run_stances", L, "1", 3, 3, 0, 0, "", "Stance 3", \
+      "The right blade reversed along the back, the left out to the right; the whole body leans deep. Tick several: each fighter gets one of them, always the same one. None ticked = Stance 4") \
+    X(0, "Animations", "run_stances", L, "0", 4, 4, 0, 0, "", "Stance 4", \
+      "The old run: both blades trail over the game legs. None ticked = this one. Over another mod's run every stance gives way to it") \
+    \
+    H(0, "tuning", "Balance (a modpack may set these in FCS)") \
+    X(0, "Tuning", "xp_rate", N, "1", 0, 5, 2, 0, "", "Dual Wielding XP multiplier", \
+      "Multiplies all Dual Wielding XP, hits taken included. 1 = the normal pace (half of what a weapon skill gets for the same blow, block or parry), 2 = twice as fast, 0 = no XP") \
+    X(0, "Tuning", "armour_heavy_cut", N, "0.07", 0, 0.5, 2, 0, "", "Heavy armour: Ambidexterity cut", \
+      "Each worn heavy piece lowers effective Ambidexterity by this share (0.07 = 7 percent); the pieces add up") \
+    X(0, "Tuning", "armour_medium_cut", N, "0.04", 0, 0.5, 2, 0, "", "Medium armour: Ambidexterity cut", \
+      "Each worn medium piece lowers effective Ambidexterity by this share. Light armour and clothing cut nothing") \
+    X(0, "Tuning", "armour_floor", N, "0.3", 0, 1, 2, 0, "", "Armour: lowest factor", \
+      "However much armour is worn, effective Ambidexterity keeps at least this share") \
+    X(0, "Tuning", "ambidexterity_seed", N, "0.25", 0, 1, 2, 0, "", "Starting Ambidexterity", \
+      "A character seen for the first time starts at this share of its best weapon skill") \
+    X(0, "Tuning", "pair_weight", N, "1.25", 0.5, 3, 2, 0, "", "Pair weight", \
+      "A pair weighs this times the two weapons together in the weight and speed formula") \
+    X(0, "Tuning", "clumsiness", N, "10", 0, 30, 1, 0, "", "Clumsiness at the start", \
+      "Melee Attack and Defence points a fighter loses with two blades at Dual Wielding 0; they come back as it grows") \
+    X(0, "Tuning", "base_strike_weight_high", N, "0.5", 0, 2, 2, 0, "", "Base strikes from Ronin on", \
+      "How often the rank 1 strikes come up from Ronin on, against the others: 1 = as often, 0.5 = half as often, 0 = never") \
     \
     H(0, "anim_blocks", "Animations: blocks and hits") \
     X(0, "Animations", "angled_block", T, "1", 0, 1, 0, 0, "", "Angled block", \
@@ -40,18 +66,22 @@
       "A blow from the front is met with both blades crossed in an X") \
     X(0, "Animations", "main_block_single", T, "1", 0, 1, 0, 0, "", "One-blade block", \
       "A blow from the front is sometimes met with one blade: the right one up across the front, the left one back at the hip") \
-    X(0, "Animations", "dual_block", T, "1", 0, 1, 0, 0, "", "Block recoil", \
-      "When a blow lands on the crossed blades, the guard is pushed back once and comes back") \
     X(0, "Animations", "offhand_block", T, "1", 0, 1, 0, 0, "", "Second-blade parry", \
       "The left blade goes up across the front and the turn of the body throws the blow off. Off = the left blade is lifted over the head (the high block below)") \
     X(0, "Animations", "high_block", T, "1", 0, 1, 0, 0, "", "High block", \
       "The left blade lifted over the head: the parry used when the second-blade parry is off") \
     X(0, "Animations", "back_guard", T, "1", 0, 1, 0, 0, "", "Back guard", \
       "Ronin and up: a blow from behind is caught without turning round, the blade laid across the back") \
+    X(0, "Animations", "back_guard_hold", T, "1", 0, 1, 0, 0, "", "Held back guard", \
+      "Ronin and up: a block from behind lasts as long as the game keeps it, the main blade laid across the back the whole time") \
+    X(0, "Animations", "dual_block_cone", N, "30", 0, 180, 0, 0, "", "Two-blade block: front angle", \
+      "Degrees. The two-blade blocks play only while the attacker stands within this angle of where the fighter looks. Further to the side and from behind, the game's one-blade block. 180 = always") \
     X(0, "Animations", "hit_taken", T, "1", 0, 1, 0, 0, "", "Hit taken", \
       "A blow that lands while the fighter was not blocking rocks it back once; both blades stay in the hands") \
     X(0, "Animations", "yield_to_reactions", T, "1", 0, 1, 0, 0, "", "Game reactions first", \
       "Staggered, knocked down, knocked out, getting up: the game's own animation shows. Off = the dual pose stays on") \
+    X(0, "Animations", "lean_carry", T, "1", 0, 1, 0, 0, "", "Keep the chest lean", \
+      "Draws, sheathes, blocks and walking stances keep their own chest lean over any hips, another mod's jog or step back too. Off = the chest tilts with the hips") \
     \
     H(0, "anim_draw", "Animations: draw, sheathe, stances") \
     X(0, "Animations", "dual_draw", T, "1", 0, 1, 0, 0, "", "Dual draw", \
@@ -70,6 +100,8 @@
       "Both blades trail behind, the body leans into the run") \
     X(0, "Animations", "run_hold_free_weight", N, "0.5", 0, 1, 2, 0, "", "Run over another mod's run", \
       "Over another mod's run animation that mine cannot keep in step with, the torso takes this share of my run pose. 0 = none, 1 = all") \
+    X(0, "Animations", "jog_hold", T, "1", 0, 1, 0, 0, "", "Jogging with the blades", \
+      "The fighter's run stance, calmer, while it jogs (slower than a run). Over another mod's jog the blades still trail, the legs stay that mod's") \
     X(0, "Animations", "limp_arm_swing", T, "1", 0, 1, 0, 0, "", "Limp arm swings", \
       "Left-hand fighting: the crippled right arm swings as the body moves. Off = it hangs still") \
     \
@@ -92,6 +124,10 @@
       "The right blade from over the left shoulder, level at the head") \
     X(0, "Animations", "big_chop", T, "1", 0, 1, 0, 0, "", "Big chop", \
       "A strike from range: three steps in, the right blade comes down the diagonal from the neck to the hip") \
+    X(0, "Animations", "step_cut", T, "1", 0, 1, 0, 0, "", "Step cut", \
+      "Deshi, Bushi: one stamping step in, the right blade from over the left shoulder down across, then overbalanced") \
+    X(0, "Animations", "big_chop_2", T, "1", 0, 1, 0, 0, "", "Big chop 2", \
+      "Deshi, Bushi: a clumsy run-in, both blades up on the run, the left falls from over the head, the right rips up from low, a long recovery") \
     X(0, "Animations", "off_leg_cut", T, "1", 0, 1, 0, 0, "", "Leg cut", \
       "The left blade goes for the legs") \
     X(0, "Animations", "off_backhand", T, "1", 0, 1, 0, 0, "", "Off-hand backhand", \
@@ -100,6 +136,10 @@
       "The right blade, then the left, one after the other") \
     X(0, "Animations", "two_step", T, "1", 0, 1, 0, 0, "", "Two step", \
       "Ronin: a twin strike from range, the one-two walking in: the right blade down on the first step, the left across on the second") \
+    X(0, "Animations", "our_rengeki", T, "1", 0, 1, 0, 0, "", "Rengeki", \
+      "Ronin: two level cuts on a gliding approach, the right through the neck, the left through the belly") \
+    X(0, "Animations", "advancing_three", T, "1", 0, 1, 0, 0, "", "Advancing three", \
+      "Kenshi and up: three steps in and three cuts, quick, quick, then a wide swing round over the head") \
     X(0, "Animations", "double_chop", T, "1", 0, 1, 0, 0, "", "Double chop", \
       "Both blades chop down together") \
     X(0, "Animations", "dual_cut", T, "1", 0, 1, 0, 0, "", "Dual cut", \
@@ -134,8 +174,6 @@
       "The mouse over a button says what it does") \
     X(0, "UI", "button_size", I, "22", 12, 48, 0, 0, "", "Button size, px", \
       "The side of the inventory buttons in pixels") \
-    X(0, "UI", "hotkey", S, "", 0, 0, 0, 0, "", "Key", \
-      "A key that does the same as the two-blades button for the selected characters: alt+n, shift+n, n. Empty = no key") \
     \
     H(0, "npc", "NPCs") \
     X(0, "NPC", "dual", C, "all", 0, 0, 0, 0, "all=All|authored=Only those a mod names|off=None", "NPCs with two blades", \
@@ -229,4 +267,7 @@
     N("Animations", "off_rising_cut", "the off rising cut left the game (the off high cut replaced it): retired key, still known") \
     N("Animations", "offhand_block_style", "the second-blade parry has one look: retired key, still known") \
     N("Animations", "dual_sheathe_main_blade", "retired key, still known") \
+    N("UI", "hotkey", "the two-blades button does the same; the key still works from the ini (alt+n, shift+n, n)") \
+    N("Animations", "run_style", "the one run before the run stance boxes: retired key, still read (0 = Stance 4, 1-3 = that one, 4 = Stances 1 and 3) where run_stances is not set; the boxes remove it") \
+    N("Animations", "dual_block","the dual block impacts left the game (they threw back a guard that never showed): retired key, still known") \
     N("Stats", "*text*", "the texts of the stats window: translators set them in lang files")

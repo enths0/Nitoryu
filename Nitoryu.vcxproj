@@ -83,10 +83,12 @@
     <ClCompile Include="src\core\Math.cpp" />
     <ClCompile Include="src\core\Pair.cpp" />
     <ClCompile Include="src\Api.cpp" />
+    <ClCompile Include="src\Lock.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\Feedback.h" />
     <ClInclude Include="src\Foreign.h" />
+    <ClInclude Include="src\Lock.h" />
     <ClInclude Include="src\SoundTrace.h" />
     <ClInclude Include="src\Hud.h" />
     <ClInclude Include="src\Hooks.h" />

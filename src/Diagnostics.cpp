@@ -1,4 +1,5 @@
 #include "kit/input.h"   // Windows.h with NOMINMAX first (the project also defines it)
+#include "Lock.h"
 
 #include "Diagnostics.h"
 #include "kit/diag.h"
@@ -20,7 +21,7 @@ namespace
     const char* HOOK_NAMES[diag::HK_COUNT] = {
         "set_weapon", "weight_speed", "attack_speed", "melee_attack", "block_chance",
         "equipped_skill", "choose_attack", "hit_by", "i_hit", "init_block", "serialise", "update_stats",
-        "char_dtor", "increase_stat", "xp_melee", "xp_training", "operate", "stats_window", "line_resize",
+        "char_dtor", "xp_melee", "xp_training", "operate", "stats_window", "line_resize",
         "refresh_section", "cell_update", "who_attacks", "tech_ctor", "add_wound", "update_transforms",
         "melee_task" };
     volatile LONGLONG g_hookCalls[diag::HK_COUNT];
@@ -31,8 +32,8 @@ namespace
 
     struct Lock
     {
-        Lock() { EnterCriticalSection(&g_lock); }
-        ~Lock() { LeaveCriticalSection(&g_lock); }
+        Lock() { held::enter(g_lock); }
+        ~Lock() { held::leave(g_lock); }
     };
 }
 

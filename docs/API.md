@@ -219,7 +219,7 @@ the game's own moves for the weapon in the hands are not asked about: with "only
 - `api_addon module='YourAddon.dll' subscriptions=K pair_rules=R move_filters=F init='ok'`: your `NitoryuAddon_Init` ran. `init='fault'`: it crashed.
 - `api_pair_rule addon='...' answer=3 category_a=3 category_b=1 own_allowed=0 weight=... attack_speed=...`: a rule decided a pair. one line for each different decision (rule, the two categories, the answer). answer: 1 allow, 2 refuse, 3 allow two-handed.
 - `api_callback_fault addon='...' kind='event' event=N` (or `kind='pair_rule'`, `kind='move_filter'`): your callback crashed and is off for the session.
-- counters: `pick_skip_plugin_filter` (a filter refused a move), `pick_skip_move_weapons` (the record's list did), `api_pair_allowed`, `api_pair_two_handed`, `api_pair_refused` (per evaluation of a fighter's stance), `api_pair_no_weapon_skill` (a pair was let in with a category the game has no weapon skill for: ignored), `api_events_dropped`, `api_callback_fault`.
+- counters: `pick_skip_plugin_filter` (a filter refused a move), `pick_skip_move_weapons` (the record's list did), `api_pair_allowed`, `api_pair_two_handed`, `api_pair_refused` (per evaluation of a fighter's stance), `api_pair_no_weapon_skill` (a pair was let in with a category the game has no weapon skill for: ignored), `api_events_dropped`, `api_callback_fault`, `lock_freed_on_fault` (a crashed callback was inside a Nitoryu call that held a lock: the lock is freed).
 
 a player can turn all addons off with `[Compat] addons=0` in `Nitoryu.ini` (a modpack: the setting `nitoryu addons` on GLOBAL CONSTANTS). it is for bug reports, to see whose bug it is. it is read once, at the start.
 

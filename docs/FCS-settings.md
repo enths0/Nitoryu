@@ -30,9 +30,9 @@ the range of the values, for a list of each number.
 | `nitoryu dp weight ambidexterity` | float | `0.60` | 0-1 |  | Weight of effective Ambidexterity (after overload and armour) in dual proficiency. |
 | `nitoryu tier dp` | list | `20,40,60,75,90` | 0 or more |  | Five numbers: the DP a fighter needs for tiers T1..T5. Moves and mechanics unlock per tier. |
 | `nitoryu tier min ambidexterity` | list | `0,0,40,60,80` | 0 or more |  | Five numbers: the effective Ambidexterity a fighter also needs for tiers T1..T5. |
-| `nitoryu ambidexterity seed` | float | `0.25` | 0 or more |  | A character with no saved Ambidexterity starts at this share of its best weapon skill. |
-| `nitoryu ambidexterity xp share` | float | `0.5` | 0 or more |  | Share of the weapon XP of a dual or left-handed hit that also trains Ambidexterity. |
-| `nitoryu pair weight mult` | float | `1.25` | 0 or more |  | Strength rule: a pair weighs this x (main weapon + second weapon) in the weight and speed formula. |
+| `nitoryu ambidexterity seed` | float | `0.25` | 0 or more | `[Tuning] ambidexterity_seed` | A character with no saved Ambidexterity starts at this share of its best weapon skill. |
+| `nitoryu ambidexterity xp share` | float | `1` | 0 or more | `[Tuning] xp_rate` | Dual Wielding XP multiplier, hits taken included. 1 = the mod's pace: half the XP the game would give a weapon skill at Dual Wielding's level for the same blow, block or parry (every impact in the dual stance or fighting left-handed); 2 = as fast as a weapon skill. Up to 1.2.0 this was the share itself (default 0.5): a value set then means half as much now. |
+| `nitoryu pair weight mult` | float | `1.25` | 0 or more | `[Tuning] pair_weight` | Strength rule: a pair weighs this x (main weapon + second weapon) in the weight and speed formula. |
 
 ## Nitoryu 02 curves by DP
 
@@ -52,12 +52,12 @@ the range of the values, for a list of each number.
 
 | FCS field | Type | Default | Range | Nitoryu.ini | What it does |
 |---|---|---|---|---|---|
-| `nitoryu clumsiness base` | float | `10` | 0 or more |  | Clumsiness: Melee Attack and Defence points lost at DP 0 (base - slope x DP, never below 0). |
+| `nitoryu clumsiness base` | float | `10` | 0 or more | `[Tuning] clumsiness` | Clumsiness: Melee Attack and Defence points lost at DP 0 (base - slope x DP, never below 0). |
 | `nitoryu clumsiness slope` | float | `0.25` | 0 or more |  | Clumsiness points regained per point of DP. |
 | `nitoryu overload floor` | float | `0.2` | 0-1 |  | Carrying over capacity lowers effective Ambidexterity; it never falls below this factor. |
-| `nitoryu armour heavy cut` | float | `0.07` | 0-1 |  | Each worn armour piece of class heavy lowers effective Ambidexterity by this share (0.07 = 7 percent); the pieces add up. The field nitoryu dual wielding cut on an ARMOUR record overrides it for that piece. |
-| `nitoryu armour medium cut` | float | `0.04` | 0-1 |  | Each worn armour piece of class medium lowers effective Ambidexterity by this share. Light armour and clothing cut nothing unless their record sets nitoryu dual wielding cut. |
-| `nitoryu armour floor` | float | `0.3` | 0-1 |  | The armour factor on Ambidexterity (1 minus the worn pieces' cuts) never falls below this. |
+| `nitoryu armour heavy cut` | float | `0.07` | 0-1 | `[Tuning] armour_heavy_cut` | Each worn armour piece of class heavy lowers effective Ambidexterity by this share (0.07 = 7 percent); the pieces add up. The field nitoryu dual wielding cut on an ARMOUR record overrides it for that piece. |
+| `nitoryu armour medium cut` | float | `0.04` | 0-1 | `[Tuning] armour_medium_cut` | Each worn armour piece of class medium lowers effective Ambidexterity by this share. Light armour and clothing cut nothing unless their record sets nitoryu dual wielding cut. |
+| `nitoryu armour floor` | float | `0.3` | 0-1 | `[Tuning] armour_floor` | The armour factor on Ambidexterity (1 minus the worn pieces' cuts) never falls below this. |
 | `nitoryu off weapon bonus share` | float | `0.5` | 0 or more |  | The second weapon adds this share of its own attack, defence and indoor bonuses. |
 
 ## Nitoryu 04 speed
@@ -110,6 +110,7 @@ the range of the values, for a list of each number.
 | `nitoryu no repeat` | bool | `1` |  | `[Moves] no_repeat` | The second blade does not use the same move twice in a row when another one fits. |
 | `nitoryu even picks` | bool | `1` |  | `[Moves] even_picks` | Of the second blade's moves that come up for a pick, the fighter takes the one it has used least, so every move is seen about as often. Off: the first that comes up, by the game's own weights. |
 | `nitoryu main move share` | float | `0.6` | 0-1 | `[Moves] main_move_share` | Of the picks the second blade does not take, this share 0-1 is a strike of the right blade with its own animation (a record whose use R arm is on and use L arm off), the least played first; the rest are the game swings. 0 = only the game swings. |
+| `nitoryu base strike weight high` | float | `0.5` | 0-4 | `[Tuning] base_strike_weight_high` | From rank 3 (Ronin) on, how often the base strikes (the rank 1 ones: a record with nitoryu base strike) come up against the other strikes, as a factor on their nitoryu weight: 1 = as often as the rest, 0.5 = half as often, 0 = never. A record's own nitoryu weight high still wins. |
 | `nitoryu cross riposte chance` | float | `0.25` | 0-1 | `[Moves] cross_riposte_chance` | Chance that the answer to a block or a parry is the X cut (the riposte finisher); otherwise it is an ordinary riposte. |
 | `nitoryu off hand carry` | bool | `1` |  | `[Moves] offhand_carry` | A second-blade turn that found no move in reach waits for the next attack instead of being lost. |
 | `nitoryu off hand carry ms` | int | `3000` | 0 or more |  | How long such a turn waits, in milliseconds of game time. |
@@ -193,12 +194,12 @@ the range of the values, for a list of each number.
 |---|---|---|---|---|---|
 | `nitoryu pair dummy training` | bool | `1` |  | `[Training] pair_dummy` | A training building whose record is ticked nitoryu pair dummy trains Dual Wielding up to its output rate, for a character carrying an allowed pair. |
 | `nitoryu dual wielding xp parry` | float | `2.0` | 0 or more | `[Training] xp_parry` | Dual Wielding XP by deed: a parry with the second blade trains Dual Wielding this many times more than a plain block (the game gives a block a tenth of a hit's weapon XP). 1 = as a block. |
-| `nitoryu dual wielding xp own level` | bool | `1` | 0-1 | `[Training] xp_own_level` | 1 = a fight trains Dual Wielding by how its own level compares with the opponent (the game does that for every skill), so it keeps growing while it is below the weapon skill, also against opponents the weapon skill has outgrown. 0 = by the weapon skill's level (before 1.1: Dual Wielding stalled once the weapon skill outgrew the opponents). |
+| `nitoryu dual wielding xp pull` | bool | `0` | 0-1 | `[Training] xp_pull` | 1 = Dual Wielding below the pair's lower weapon skill learns faster (up to x2) and above it slower (down to x0.25). 0 = it learns at its own level only, as any skill. |
 | `nitoryu dual wielding xp twin` | float | `1.5` | 0 or more | `[Training] xp_twin` | Dual Wielding XP by deed: a hit that lands from a move of both blades (a twin strike, a finisher, an opener) trains Dual Wielding this many times more. 1 = as any hit. |
 | `nitoryu dual wielding xp riposte` | float | `1.5` | 0 or more | `[Training] xp_riposte` | Dual Wielding XP by deed: the impacts of a riposte (the attack that answers a block) train Dual Wielding this many times more. With a twin riposte the higher of the two factors counts. 1 = as any attack. |
 | `nitoryu dual wielding xp outnumbered` | float | `1.5` | 0 or more | `[Training] xp_outnumbered` | Dual Wielding XP by deed: while two or more enemies attack the fighter, everything trains Dual Wielding this many times more (on top of the factors above). 1 = off. |
 | `nitoryu dual wielding xp outnumbered ms` | int | `5000` | 0 or more | `[Training] xp_outnumbered_ms` | The fighter is outnumbered while a second enemy's attack reached it (blocked or landed) within this many milliseconds of game time. |
-| `nitoryu dual wielding xp hit taken` | float | `0.25` | 0 or more | `[Training] xp_hit_taken` | A hit taken in the dual stance trains Dual Wielding: this share of the Melee Defence XP the game gives for that hit, which is higher the stronger the attacker is. 0 = off. |
+| `nitoryu dual wielding xp hit taken` | float | `0.5` | 0 or more | `[Training] xp_hit_taken` | A hit taken in the dual stance trains Dual Wielding: this share of the Melee Defence XP the game gives for that hit (higher the stronger the attacker is), halved and times nitoryu ambidexterity xp share like every gain (a quarter at the defaults). 0 = off. |
 
 ## Nitoryu 14 other plugins
 
@@ -235,5 +236,8 @@ the range of the values, for a list of each number.
 | FCS field | Type | Default | Range | Nitoryu.ini | What it does |
 |---|---|---|---|---|---|
 | `nitoryu run hold free weight` | float | `0.5` | 0-1 | `[Animations] run_hold_free_weight` | The two-blade run draws the arms and the torso over the legs of the run that is playing. When it cannot keep in step with that run (another mod's run animation), the torso takes only this share of the pose, 0-1: 0 = the torso is left to the other run, 1 = fully ours. The arms always take it in full. |
-| `nitoryu run style` | int | `3` | 0-4 | `[Animations] run_style` | Which run a dual fighter shows (while [Animations] run_hold is on): 0 = both blades trailing over the game legs, 1 = stance 1 (the left arm thrown back, its blade trailing low), 2 = stance 2 (the right blade dragging behind, the left at the shoulder), 3 = stance 3 (the right blade reversed along the back, the left out to the right), 4 = stance 1 or 3, drawn once per fighter. Stances 1-3 move the whole body, legs included, in step with the game run; over another mod run they give way to 0. |
+| `nitoryu run stances` | list | `3` | 0-4 | `[Animations] run_stances` | Which runs dual fighters show (while [Animations] run_hold is on), a list of stances: 1 = the left arm thrown back, its blade trailing low; 2 = the right blade dragging behind, the left at the shoulder; 3 = the right blade reversed along the back, the left out to the right; 4 = both blades trailing over the game legs. With several, each fighter gets one of them and always the same one (picked from the character's own id, so it holds across saves; it changes only when the list does). Empty or none = 4. Stances 1-3 move the whole body, legs included, in step with the game run; over another mod run they give way to 4. |
+| `nitoryu run style` | int | `3` | 0-4 | `[Animations] run_style` | Retired, still read: the one run before nitoryu run stances. It counts only where run stances is not set at the same level (an ini key beats FCS): 0 = stance 4, 1-3 = that stance, 4 = stances 1 and 3. |
+| `nitoryu dual block cone` | float | `30` | 0-180 | `[Animations] dual_block_cone` | Degrees, 0-180: a dual fighter meets a blow with a two-blade block clip (overhead, angled, scissor) only while the attacker stands within this angle of where the fighter looks, to either side. Further to the side, and against any blow from behind, the game's own one-blade block plays, turned to the attacker as the game turns it. 180 = the two-blade clips on every blow from the front half, as before. |
 | `nitoryu yield to reactions` | bool | `1` |  | `[Animations] yield_to_reactions` | While the game plays a stagger, a knockdown, a knockout or a get-up on a dual fighter, the dual pose steps aside and that animation shows, the game's own or another mod's. Off: the dual pose stays on the upper body through it. |
+| `nitoryu lean carry` | bool | `1` |  | `[Animations] lean_carry` | My upper-body animations (draws, sheathes, blocks, stances while walking) keep their own chest lean over whatever hips and legs are playing, the game's or another mod's (a modded jog or step back). Off: the chest follows the hips, and an animation mod that tilts the hips tilts the chest with them. |

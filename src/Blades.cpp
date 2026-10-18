@@ -7,6 +7,7 @@
 //   g_lock guards g_first, g_attackers, g_lastSplit (written by the combat threads, pruned by the main loop).
 
 #include "kit/input.h"   // Windows.h with NOMINMAX first
+#include "Lock.h"
 
 #include "kit/log.h"
 #include <core/Functions.h>
@@ -91,8 +92,8 @@ namespace
 
     struct Lock
     {
-        Lock() { EnterCriticalSection(&g_lock); }
-        ~Lock() { LeaveCriticalSection(&g_lock); }
+        Lock() { held::enter(g_lock); }
+        ~Lock() { held::leave(g_lock); }
     };
 
     float roll01() { return (float)rand() / ((float)RAND_MAX + 1.0f); }

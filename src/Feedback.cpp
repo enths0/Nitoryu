@@ -3,6 +3,7 @@
 //   g_lock guards g_queue and g_lastSaid; g_noticeLock (ready before any init) guards g_offSeen.
 
 #include "kit/input.h"   // Windows.h with NOMINMAX first
+#include "Lock.h"
 
 #include <kenshi/Character.h>
 #include <kenshi/util/hand.h>
@@ -33,8 +34,8 @@ namespace
 
     struct Lock
     {
-        Lock() { EnterCriticalSection(&g_lock); }
-        ~Lock() { LeaveCriticalSection(&g_lock); }
+        Lock() { held::enter(g_lock); }
+        ~Lock() { held::leave(g_lock); }
     };
 
     // Initialised with the DLL's globals, so a feature can be reported off before init() ran.
@@ -46,8 +47,8 @@ namespace
 
     struct NLock
     {
-        NLock() { EnterCriticalSection(&g_noticeLock.cs); }
-        ~NLock() { LeaveCriticalSection(&g_noticeLock.cs); }
+        NLock() { held::enter(g_noticeLock.cs); }
+        ~NLock() { held::leave(g_noticeLock.cs); }
     };
 
     std::set<std::string> g_offSeen;        // every feature reported, so each is named once

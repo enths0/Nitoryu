@@ -512,6 +512,15 @@ namespace cfg
         return any;
     }
 
+    bool g_refreshAsked = false;    // main thread only (the menu calls from the Options window)
+    void requestRefresh() { g_refreshAsked = true; }
+    bool takeRefreshRequest()
+    {
+        bool asked = g_refreshAsked;
+        g_refreshAsked = false;
+        return asked;
+    }
+
     bool recordFound() { return g_found; }
 
     float f(Id id) { return valid(id) ? (float)g_state.num[id] : 0.0f; }
@@ -591,6 +600,56 @@ namespace cfg
         }
         kit::Diag("settings").kv("total", (int)COUNT).kv("record_found", g_found).kv("from_fcs", fromFcs)
             .kv("from_ini", fromIni).emit();
+    }
+
+    unsigned runStyleStances(int style)
+    {
+        if (style >= 1 && style <= 3)
+            return 1u << (style - 1);
+        return style == 4 ? (1u | 4u) : 8u;
+    }
+
+    unsigned stancesOf(const std::string& list)
+    {
+        unsigned bits = 0;
+        const char* p = list.c_str();
+        while (*p)
+        {
+            char* end = NULL;
+            long n = strtol(p, &end, 10);
+            if (end == p) { ++p; continue; }
+            if (n >= 1 && n <= 4)
+                bits |= 1u << (n - 1);
+            p = end;
+        }
+        return bits;
+    }
+
+    std::string stanceList(unsigned bits)
+    {
+        std::string out;
+        for (int k = 0; k < 4; ++k)
+            if (bits & (1u << k))
+            {
+                if (!out.empty())
+                    out += ",";
+                out += (char)('1' + k);
+            }
+        return out.empty() ? std::string("none") : out;
+    }
+
+    unsigned runStances()
+    {
+        if (source(RUN_STYLE) > source(RUN_STANCES))
+            return runStyleStances(i(RUN_STYLE));
+        unsigned bits = 0;
+        for (int k = 0; k < items(RUN_STANCES); ++k)
+        {
+            int n = (int)item(RUN_STANCES, k);
+            if (n >= 1 && n <= 4)
+                bits |= 1u << (n - 1);
+        }
+        return bits;
     }
 
     int readIdValues(const std::string& iniPath, const char* section, const char* key, std::map<std::string, float>& out)

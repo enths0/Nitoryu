@@ -7,6 +7,7 @@
 //   g_lock guards g_def (every defender's guard and counter state); no game original is called under it.
 
 #include "kit/input.h"   // Windows.h with NOMINMAX first
+#include "Lock.h"
 
 #include "kit/log.h"
 #include <core/Functions.h>
@@ -88,8 +89,8 @@ namespace
 
     struct Lock
     {
-        Lock() { EnterCriticalSection(&g_lock); }
-        ~Lock() { LeaveCriticalSection(&g_lock); }
+        Lock() { held::enter(g_lock); }
+        ~Lock() { held::leave(g_lock); }
     };
 
     // The parry arc. Which local axis of a character's orientation is its facing is not in the

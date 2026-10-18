@@ -62,4 +62,49 @@
     X(CLIP_RUN_STANCE_B, "nitoryu run stance b", "run_stance_b", "run_hold", "l3_run", "l3_run_stance_b", true, NULL) \
     X(CLIP_RUN_STANCE_C, "nitoryu run stance c", "run_stance_c", "run_hold", "l3_run", "l3_run_stance_c", true, NULL) \
     X(CLIP_BIG_CHOP, "nitoryu big chop", "big_chop", "big_chop", "l3_big_chop", "l3_big_chop", true, "bigchopv2") \
-    X(CLIP_TWO_STEP, "nitoryu two step", "two_step", "two_step", "l3_two_step", "l3_two_step", true, "downward combo")
+    X(CLIP_TWO_STEP, "nitoryu two step", "two_step", "two_step", "l3_two_step", "l3_two_step", true, "downward combo") \
+    X(CLIP_JOG_STANCE_A, "nitoryu jog stance a", "jog_stance_a", "jog_hold", "l3_jog_stance_a", "l3_jog_stance_a", true, NULL) \
+    X(CLIP_JOG_STANCE_B, "nitoryu jog stance b", "jog_stance_b", "jog_hold", "l3_jog_stance_b", "l3_jog_stance_b", true, NULL) \
+    X(CLIP_JOG_STANCE_C, "nitoryu jog stance c", "jog_stance_c", "jog_hold", "l3_jog_stance_c", "l3_jog_stance_c", true, NULL) \
+    X(CLIP_JOG_TRAIL, "nitoryu jog trail", "jog_trail", "jog_hold", "l3_jog_trail", "l3_jog_trail", false, NULL) \
+    X(CLIP_BACK_LOW_MAIN_HELD, "nitoryu back guard low main held", "back_guard_low_main_held", "back_guard_hold", "l3_back_guard_low_main_held", "l3_back_guard_low_main_held", true, NULL) \
+    X(CLIP_BACK_LOW_MAIN_HELD_HIT, "nitoryu back guard low main held hit", "back_guard_low_main_held_hit", "back_guard_hold", "l3_back_guard_low_main_held_hit", "l3_back_guard_low_main_held_hit", true, NULL) \
+    X(CLIP_BACK_HIGH_MAIN_HELD, "nitoryu back guard high main held", "back_guard_high_main_held", "back_guard_hold", "l3_back_guard_high_main_held", "l3_back_guard_high_main_held", true, NULL) \
+    X(CLIP_BACK_HIGH_MAIN_HELD_HIT, "nitoryu back guard high main held hit", "back_guard_high_main_held_hit", "back_guard_hold", "l3_back_guard_high_main_held_hit", "l3_back_guard_high_main_held_hit", true, NULL) \
+    X(CLIP_STEP_CUT, "nitoryu step cut", "step_cut", "step_cut", "l3_step_cut", "l3_step_cut", true, "downward combo") \
+    X(CLIP_BIG_CHOP_2, "nitoryu big chop 2", "big_chop_2", "big_chop_2", "l3_big_chop_2", "l3_big_chop_2", true, "bigchopv2") \
+    X(CLIP_OUR_RENGEKI, "nitoryu our rengeki", "our_rengeki", "our_rengeki", "l3_our_rengeki", "l3_our_rengeki", true, "bigchopv2") \
+    X(CLIP_ADVANCING_THREE, "nitoryu advancing three", "advancing_three", "advancing_three", "l3_advancing_three", "l3_advancing_three", true, "flyknee")
+
+// Held clips: X(enum, first held frame, last held frame, last frame of the clip). The plugin loops the held
+// stretch while the game keeps the block, then plays on from the last held frame.
+#define NITORYU_L3_HOLDS(X) \
+    X(CLIP_BACK_LOW_MAIN_HELD, 7, 25, 32) \
+    X(CLIP_BACK_LOW_MAIN_HELD_HIT, 7, 25, 45) \
+    X(CLIP_BACK_HIGH_MAIN_HELD, 7, 25, 32) \
+    X(CLIP_BACK_HIGH_MAIN_HELD_HIT, 7, 25, 45)
+
+// Clips whose root track carries only the offset from the base's travel (the registry's `travel_offset`,
+// make_tracks.py): the plugin adds it to the game's root. Any other full-body clip's root holds the base's
+// whole travel, which must never be added (it would move the fighter twice as far).
+#define NITORYU_L3_TRAVEL(X) \
+    X(CLIP_X_CUT) \
+    X(CLIP_DASH) \
+    X(CLIP_SPIN) \
+    X(CLIP_TWIN_SWEEP) \
+    X(CLIP_ONE_TWO) \
+    X(CLIP_OFF_BACKHAND) \
+    X(CLIP_OFF_LEG_CUT) \
+    X(CLIP_DOUBLE_CHOP) \
+    X(CLIP_TWIN_SHEAR) \
+    X(CLIP_THREE_CUTS) \
+    X(CLIP_OFF_BELLY_CUT) \
+    X(CLIP_MAIN_CHOP) \
+    X(CLIP_OFF_SHOULDER_CUT) \
+    X(CLIP_MAIN_LEVEL_CUT) \
+    X(CLIP_OFF_HIGH_CUT) \
+    X(CLIP_MAIN_SHORT_CUT) \
+    X(CLIP_STEP_CUT) \
+    X(CLIP_BIG_CHOP_2) \
+    X(CLIP_OUR_RENGEKI) \
+    X(CLIP_ADVANCING_THREE)

@@ -27,11 +27,11 @@
       "Five numbers: the DP a fighter needs for tiers T1..T5. Moves and mechanics unlock per tier.") \
     X(TIER_MIN_AMBI, L, "0,0,40,60,80", "nitoryu tier min ambidexterity", "Nitoryu 01 dual proficiency", "", "", \
       "Five numbers: the effective Ambidexterity a fighter also needs for tiers T1..T5.") \
-    X(AMB_SEED, F, "0.25", "nitoryu ambidexterity seed", "Nitoryu 01 dual proficiency", "", "", \
+    X(AMB_SEED, F, "0.25", "nitoryu ambidexterity seed", "Nitoryu 01 dual proficiency", "Tuning", "ambidexterity_seed", \
       "A character with no saved Ambidexterity starts at this share of its best weapon skill.") \
-    X(AMB_XP_SHARE, F, "0.5", "nitoryu ambidexterity xp share", "Nitoryu 01 dual proficiency", "", "", \
-      "Share of the weapon XP of a dual or left-handed hit that also trains Ambidexterity.") \
-    X(WEIGHT_MULT, F, "1.25", "nitoryu pair weight mult", "Nitoryu 01 dual proficiency", "", "", \
+    X(AMB_XP_SHARE, F, "1", "nitoryu ambidexterity xp share", "Nitoryu 01 dual proficiency", "Tuning", "xp_rate", \
+      "Dual Wielding XP multiplier, hits taken included. 1 = the mod's pace: half the XP the game would give a weapon skill at Dual Wielding's level for the same blow, block or parry (every impact in the dual stance or fighting left-handed); 2 = as fast as a weapon skill. Up to 1.2.0 this was the share itself (default 0.5): a value set then means half as much now.") \
+    X(WEIGHT_MULT, F, "1.25", "nitoryu pair weight mult", "Nitoryu 01 dual proficiency", "Tuning", "pair_weight", \
       "Strength rule: a pair weighs this x (main weapon + second weapon) in the weight and speed formula.") \
     \
     X(OFF_HAND_SHARE, C, "20:0.20,40:0.23,60:0.26,75:0.30,85:0.40,90:0.50,100:0.55", "nitoryu curve off hand share", "Nitoryu 02 curves by DP", "Balance", "off_hand_share", \
@@ -53,17 +53,17 @@
     X(DEX_BONUS, F, "0.12", "nitoryu dexterity bonus", "Nitoryu 02 curves by DP", "Balance", "dex_bonus", \
       "A dual fighter's Dexterity counts this much more in the cut damage and the attack and block speed (0.12 = +12 percent, 0 = off).") \
     \
-    X(CLUMSY0, F, "10", "nitoryu clumsiness base", "Nitoryu 03 penalties", "", "", \
+    X(CLUMSY0, F, "10", "nitoryu clumsiness base", "Nitoryu 03 penalties", "Tuning", "clumsiness", \
       "Clumsiness: Melee Attack and Defence points lost at DP 0 (base - slope x DP, never below 0).") \
     X(CLUMSY_SLOPE, F, "0.25", "nitoryu clumsiness slope", "Nitoryu 03 penalties", "", "", \
       "Clumsiness points regained per point of DP.") \
     X(OVERLOAD_FLOOR, F, "0.2", "nitoryu overload floor", "Nitoryu 03 penalties", "", "", \
       "Carrying over capacity lowers effective Ambidexterity; it never falls below this factor.") \
-    X(ARMOUR_HEAVY_CUT, F, "0.07", "nitoryu armour heavy cut", "Nitoryu 03 penalties", "", "", \
+    X(ARMOUR_HEAVY_CUT, F, "0.07", "nitoryu armour heavy cut", "Nitoryu 03 penalties", "Tuning", "armour_heavy_cut", \
       "Each worn armour piece of class heavy lowers effective Ambidexterity by this share (0.07 = 7 percent); the pieces add up. The field nitoryu dual wielding cut on an ARMOUR record overrides it for that piece.") \
-    X(ARMOUR_MEDIUM_CUT, F, "0.04", "nitoryu armour medium cut", "Nitoryu 03 penalties", "", "", \
+    X(ARMOUR_MEDIUM_CUT, F, "0.04", "nitoryu armour medium cut", "Nitoryu 03 penalties", "Tuning", "armour_medium_cut", \
       "Each worn armour piece of class medium lowers effective Ambidexterity by this share. Light armour and clothing cut nothing unless their record sets nitoryu dual wielding cut.") \
-    X(ARMOUR_FLOOR, F, "0.3", "nitoryu armour floor", "Nitoryu 03 penalties", "", "", \
+    X(ARMOUR_FLOOR, F, "0.3", "nitoryu armour floor", "Nitoryu 03 penalties", "Tuning", "armour_floor", \
       "The armour factor on Ambidexterity (1 minus the worn pieces' cuts) never falls below this.") \
     X(OFF_WEAPON_BONUS_SHARE, F, "0.5", "nitoryu off weapon bonus share", "Nitoryu 03 penalties", "", "", \
       "The second weapon adds this share of its own attack, defence and indoor bonuses.") \
@@ -133,6 +133,8 @@
       "Of the second blade's moves that come up for a pick, the fighter takes the one it has used least, so every move is seen about as often. Off: the first that comes up, by the game's own weights.") \
     X(MAIN_MOVE_SHARE, F, "0.6", "nitoryu main move share", "Nitoryu 07 moves", "Moves", "main_move_share", \
       "Of the picks the second blade does not take, this share 0-1 is a strike of the right blade with its own animation (a record whose use R arm is on and use L arm off), the least played first; the rest are the game swings. 0 = only the game swings.") \
+    X(BASE_STRIKE_WEIGHT_HIGH, F, "0.5", "nitoryu base strike weight high", "Nitoryu 07 moves", "Tuning", "base_strike_weight_high", \
+      "From rank 3 (Ronin) on, how often the base strikes (the rank 1 ones: a record with nitoryu base strike) come up against the other strikes, as a factor on their nitoryu weight: 1 = as often as the rest, 0.5 = half as often, 0 = never. A record's own nitoryu weight high still wins.") \
     X(CROSS_RIPOSTE_CHANCE, F, "0.25", "nitoryu cross riposte chance", "Nitoryu 07 moves", "Moves", "cross_riposte_chance", \
       "Chance that the answer to a block or a parry is the X cut (the riposte finisher); otherwise it is an ordinary riposte.") \
     X(OFF_CARRY_ON, B, "1", "nitoryu off hand carry", "Nitoryu 07 moves", "Moves", "offhand_carry", \
@@ -239,8 +241,8 @@
       "A training building whose record is ticked nitoryu pair dummy trains Dual Wielding up to its output rate, for a character carrying an allowed pair.") \
     X(AMB_XP_PARRY, F, "2.0", "nitoryu dual wielding xp parry", "Nitoryu 13 training", "Training", "xp_parry", \
       "Dual Wielding XP by deed: a parry with the second blade trains Dual Wielding this many times more than a plain block (the game gives a block a tenth of a hit's weapon XP). 1 = as a block.") \
-    X(AMB_XP_OWN_RATIO, B, "1", "nitoryu dual wielding xp own level", "Nitoryu 13 training", "Training", "xp_own_level", \
-      "1 = a fight trains Dual Wielding by how its own level compares with the opponent (the game does that for every skill), so it keeps growing while it is below the weapon skill, also against opponents the weapon skill has outgrown. 0 = by the weapon skill's level (before 1.1: Dual Wielding stalled once the weapon skill outgrew the opponents).") \
+    X(AMB_XP_PULL, B, "0", "nitoryu dual wielding xp pull", "Nitoryu 13 training", "Training", "xp_pull", \
+      "1 = Dual Wielding below the pair's lower weapon skill learns faster (up to x2) and above it slower (down to x0.25). 0 = it learns at its own level only, as any skill.") \
     X(AMB_XP_TWIN, F, "1.5", "nitoryu dual wielding xp twin", "Nitoryu 13 training", "Training", "xp_twin", \
       "Dual Wielding XP by deed: a hit that lands from a move of both blades (a twin strike, a finisher, an opener) trains Dual Wielding this many times more. 1 = as any hit.") \
     X(AMB_XP_RIPOSTE, F, "1.5", "nitoryu dual wielding xp riposte", "Nitoryu 13 training", "Training", "xp_riposte", \
@@ -249,8 +251,8 @@
       "Dual Wielding XP by deed: while two or more enemies attack the fighter, everything trains Dual Wielding this many times more (on top of the factors above). 1 = off.") \
     X(AMB_XP_OUTNUMBERED_MS, I, "5000", "nitoryu dual wielding xp outnumbered ms", "Nitoryu 13 training", "Training", "xp_outnumbered_ms", \
       "The fighter is outnumbered while a second enemy's attack reached it (blocked or landed) within this many milliseconds of game time.") \
-    X(AMB_XP_HIT_TAKEN, F, "0.25", "nitoryu dual wielding xp hit taken", "Nitoryu 13 training", "Training", "xp_hit_taken", \
-      "A hit taken in the dual stance trains Dual Wielding: this share of the Melee Defence XP the game gives for that hit, which is higher the stronger the attacker is. 0 = off.") \
+    X(AMB_XP_HIT_TAKEN, F, "0.5", "nitoryu dual wielding xp hit taken", "Nitoryu 13 training", "Training", "xp_hit_taken", \
+      "A hit taken in the dual stance trains Dual Wielding: this share of the Melee Defence XP the game gives for that hit (higher the stronger the attacker is), halved and times nitoryu ambidexterity xp share like every gain (a quarter at the defaults). 0 = off.") \
     \
     X(FOREIGN_MODE, S, "auto", "nitoryu foreign control", "Nitoryu 14 other plugins", "Compat", "foreign_control", \
       "Another plugin that plays swings, blocks and weapon switches itself, outside the game's own combat (a direct-control mod): off = Nitoryu ignores it; auto = Nitoryu's animations give way only when one of the plugins below is loaded; on = always.") \
@@ -287,7 +289,13 @@
     \
     X(RUN_HOLD_FREE_WEIGHT, F, "0.5", "nitoryu run hold free weight", "Nitoryu 17 animations", "Animations", "run_hold_free_weight", \
       "The two-blade run draws the arms and the torso over the legs of the run that is playing. When it cannot keep in step with that run (another mod's run animation), the torso takes only this share of the pose, 0-1: 0 = the torso is left to the other run, 1 = fully ours. The arms always take it in full.") \
+    X(RUN_STANCES, L, "3", "nitoryu run stances", "Nitoryu 17 animations", "Animations", "run_stances", \
+      "Which runs dual fighters show (while [Animations] run_hold is on), a list of stances: 1 = the left arm thrown back, its blade trailing low; 2 = the right blade dragging behind, the left at the shoulder; 3 = the right blade reversed along the back, the left out to the right; 4 = both blades trailing over the game legs. With several, each fighter gets one of them and always the same one (picked from the character's own id, so it holds across saves; it changes only when the list does). Empty or none = 4. Stances 1-3 move the whole body, legs included, in step with the game run; over another mod run they give way to 4.") \
     X(RUN_STYLE, I, "3", "nitoryu run style", "Nitoryu 17 animations", "Animations", "run_style", \
-      "Which run a dual fighter shows (while [Animations] run_hold is on): 0 = both blades trailing over the game legs, 1 = stance 1 (the left arm thrown back, its blade trailing low), 2 = stance 2 (the right blade dragging behind, the left at the shoulder), 3 = stance 3 (the right blade reversed along the back, the left out to the right), 4 = stance 1 or 3, drawn once per fighter. Stances 1-3 move the whole body, legs included, in step with the game run; over another mod run they give way to 0.") \
+      "Retired, still read: the one run before nitoryu run stances. It counts only where run stances is not set at the same level (an ini key beats FCS): 0 = stance 4, 1-3 = that stance, 4 = stances 1 and 3.") \
+    X(DUAL_BLOCK_CONE, F, "30", "nitoryu dual block cone", "Nitoryu 17 animations", "Animations", "dual_block_cone", \
+      "Degrees, 0-180: a dual fighter meets a blow with a two-blade block clip (overhead, angled, scissor) only while the attacker stands within this angle of where the fighter looks, to either side. Further to the side, and against any blow from behind, the game's own one-blade block plays, turned to the attacker as the game turns it. 180 = the two-blade clips on every blow from the front half, as before.") \
     X(YIELD_TO_REACTIONS, B, "1", "nitoryu yield to reactions", "Nitoryu 17 animations", "Animations", "yield_to_reactions", \
-      "While the game plays a stagger, a knockdown, a knockout or a get-up on a dual fighter, the dual pose steps aside and that animation shows, the game's own or another mod's. Off: the dual pose stays on the upper body through it.")
+      "While the game plays a stagger, a knockdown, a knockout or a get-up on a dual fighter, the dual pose steps aside and that animation shows, the game's own or another mod's. Off: the dual pose stays on the upper body through it.") \
+    X(LEAN_CARRY, B, "1", "nitoryu lean carry", "Nitoryu 17 animations", "Animations", "lean_carry", \
+      "My upper-body animations (draws, sheathes, blocks, stances while walking) keep their own chest lean over whatever hips and legs are playing, the game's or another mod's (a modded jog or step back). Off: the chest follows the hips, and an animation mod that tilts the hips tilts the chest with them.")

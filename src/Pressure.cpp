@@ -9,6 +9,7 @@
 //   g_lock guards g_marks; the contest is shifted after the lock is left.
 
 #include "kit/input.h"   // Windows.h with NOMINMAX first
+#include "Lock.h"
 
 #include "kit/log.h"
 #include <core/Functions.h>
@@ -60,8 +61,8 @@ namespace
 
     struct Lock
     {
-        Lock() { EnterCriticalSection(&g_lock); }
-        ~Lock() { LeaveCriticalSection(&g_lock); }
+        Lock() { held::enter(g_lock); }
+        ~Lock() { held::leave(g_lock); }
     };
 
     std::string nameOf(Character* c) { return c != NULL ? c->displayName : std::string("<null>"); }

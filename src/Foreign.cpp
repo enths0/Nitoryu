@@ -19,6 +19,7 @@
 #include <set>
 #include <string>
 
+#include "Lock.h"
 #include "Foreign.h"
 #include "Settings.h"
 #include "Diagnostics.h"
@@ -52,12 +53,12 @@ namespace
         if (w.blockUp == up)
             return;
         w.blockUp = up;
-        EnterCriticalSection(&g_blocking.cs);
+        ScopedLock blockingGuard(g_blocking.cs);
         if (up)
             g_blocking.who.insert(c);
         else
             g_blocking.who.erase(c);
-        LeaveCriticalSection(&g_blocking.cs);
+        blockingGuard.leave();
     }
 
     std::string trimmed(const std::string& s)
@@ -173,9 +174,9 @@ namespace foreign
 
     bool blockHeld(Character* c)
     {
-        EnterCriticalSection(&g_blocking.cs);
+        ScopedLock blockingGuard(g_blocking.cs);
         bool up = g_blocking.who.find(c) != g_blocking.who.end();
-        LeaveCriticalSection(&g_blocking.cs);
+        blockingGuard.leave();
         return up;
     }
 

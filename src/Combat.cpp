@@ -41,6 +41,7 @@
 #include <string>
 #include <vector>
 
+#include "Lock.h"
 #include "Combat.h"
 #include "Stance.h"
 #include "Api.h"
@@ -79,21 +80,36 @@ namespace
     // C++ exception thrown inside the game (Ogre throws for a missing animation name) cannot leave
     // a fighter with weapon type 21 or our skill override. Nested scopes restore what was there
     // before them.
+    // _chooseAttacks raises longestReachingAttack to every qualifying technique's distance, and
+    // another mod's category-21 record with a huge attack distance would leave the
+    // fighter thinking anything is in reach: it stands and never closes in. The engage distance
+    // is the weapon's own pool's (and raiseReach's), so it is put back too. Such records are also
+    // kept out of our draws for the scope (hideStrangers): the pool holds only our moves.
+    void hideStrangers();
+    void showStrangers();
+
     struct PickRedirect
     {
         CharStats* st;
         WeaponCategory saved;
+        float savedReach;
         CharStats* prevFor;
         float prevSkill;
         PickRedirect(CharStats* s, float skill)
-            : st(s), saved(s->currentWeaponType), prevFor(t_overrideFor), prevSkill(t_skillOverride)
+            : st(s), saved(s->currentWeaponType), savedReach(s->longestReachingAttack), prevFor(t_overrideFor),
+              prevSkill(t_skillOverride)
         {
             s->currentWeaponType = ATTACK_NULL;
             t_overrideFor = s;
             t_skillOverride = skill;
+            hideStrangers();
         }
         ~PickRedirect()
         {
+            showStrangers();
+            if (st->longestReachingAttack != savedReach)
+                diag::count("pool_reach_restored");
+            st->longestReachingAttack = savedReach;
             st->currentWeaponType = saved;
             t_overrideFor = prevFor;
             t_skillOverride = prevSkill;
@@ -137,6 +153,7 @@ namespace
         char timingFrom[48];        // `nitoryu timing from`: a string id, "" = none
         float weight;               // `nitoryu weight`, its share in the even pick (1 = as the others, 0 = never)
         float weightHigh;           // `nitoryu weight high`: the same at rank 3+, < 0: `nitoryu weight`
+        bool baseStrike;            // `nitoryu base strike`: at rank 3+ weight x the setting BASE_STRIKE_WEIGHT_HIGH
         bool mainHand;              // a strike of the right blade alone (`use R arm`, not `use L arm`)
         unsigned weapons;           // `nitoryu move weapons`: a bit per weapon category the move is for, 0 = any pair
     };
@@ -206,6 +223,7 @@ namespace
         rec.timingFrom[0] = '\0';
         rec.weight = std::max(0.0f, kit::fcsFloat(d, "nitoryu weight", 1.0f));
         rec.weightHigh = kit::fcsFloat(d, "nitoryu weight high", -1.0f);
+        rec.baseStrike = kit::fcsBool(d, "nitoryu base strike", false);
         rec.mainHand = kit::fcsBool(d, "use R arm", false) && !kit::fcsBool(d, "use L arm", true);
         rec.weapons = 0;
         {
@@ -264,14 +282,68 @@ namespace
         return rec;
     }
 
+    // Another mod's records in category 21 that are not moves. While any thread draws from our pool
+    // their category flag is off (a count, so overlapping scopes on two threads restore it once, at
+    // the last exit). A creature of that mod picking at that very moment misses one pick; the game
+    // picks again on the next frame.
+    struct Stranger { CombatTechniqueData* t; GameData* data; };
+    CRITICAL_SECTION g_strangerLock;
+    std::vector<Stranger> g_strangers;      // under g_strangerLock
+    int g_strangerDepth = 0;                // under g_strangerLock
+
+    // under g_techLock (the ctor hook); a rebuilt technique replaces its earlier object
+    void noteStranger(CombatTechniqueData* t, GameData* d)
+    {
+        ScopedLock strangerGuard(g_strangerLock);
+        bool done = false;
+        for (size_t i = 0; i < g_strangers.size() && !done; ++i)
+            if (g_strangers[i].data == d)
+            {
+                g_strangers[i].t = t;
+                done = true;
+            }
+        if (!done && g_strangers.size() < 64)
+        {
+            Stranger s = { t, d };
+            g_strangers.push_back(s);
+        }
+        if (g_strangerDepth > 0)
+            t->skillTypes[ATTACK_NULL] = false;
+        strangerGuard.leave();
+    }
+
+    void hideStrangers()
+    {
+        ScopedLock strangerGuard(g_strangerLock);
+        if (g_strangerDepth++ == 0)
+        {
+            for (size_t i = 0; i < g_strangers.size(); ++i)
+                g_strangers[i].t->skillTypes[ATTACK_NULL] = false;
+            if (!g_strangers.empty())
+                diag::count("pool_strangers_hidden");
+        }
+        strangerGuard.leave();
+    }
+
+    void showStrangers()
+    {
+        ScopedLock strangerGuard(g_strangerLock);
+        if (g_strangerDepth > 0 && --g_strangerDepth == 0)
+            for (size_t i = 0; i < g_strangers.size(); ++i)
+                g_strangers[i].t->skillTypes[ATTACK_NULL] = true;
+        strangerGuard.leave();
+    }
+
     CombatTechniqueData* (*techCtor_orig)(CombatTechniqueData*, GameData*) = NULL;
     CombatTechniqueData* techCtor_hook(CombatTechniqueData* self, GameData* d)
     {
         diag::HookCall hc(diag::HK_TECH_CTOR);
         CombatTechniqueData* r = techCtor_orig(self, d);
-        EnterCriticalSection(&g_techLock);
+        ScopedLock techGuard(g_techLock);
         TechRec rec = describe(self, d);
         g_tech[self] = rec;
+        if (rec.def.kind == moves::OTHER && rec.number == 0 && self->skillTypes[ATTACK_NULL])
+            noteStranger(self, d);
         if (rec.def.kind != moves::OTHER)
         {
             hc.ours();
@@ -293,7 +365,7 @@ namespace
                 }
             }
         }
-        LeaveCriticalSection(&g_techLock);
+        techGuard.leave();
         return r;
     }
 
@@ -301,11 +373,11 @@ namespace
     int specialsOf(moves::Kind kind, Special* out)
     {
         int n = 0;
-        EnterCriticalSection(&g_techLock);
+        ScopedLock techGuard(g_techLock);
         for (size_t i = 0; i < g_specials.size() && n < MAX_SPECIALS; ++i)
             if (g_specials[i].rec.def.kind == kind)
                 out[n++] = g_specials[i];
-        LeaveCriticalSection(&g_techLock);
+        techGuard.leave();
         return n;
     }
 
@@ -314,12 +386,12 @@ namespace
     {
         if (t == NULL)
             return false;
-        EnterCriticalSection(&g_techLock);
+        ScopedLock techGuard(g_techLock);
         std::map<CombatTechniqueData*, TechRec>::iterator it = g_tech.find(t);
         bool ok = it != g_tech.end();
         if (ok)
             out = it->second;
-        LeaveCriticalSection(&g_techLock);
+        techGuard.leave();
         return ok;
     }
 
@@ -434,10 +506,10 @@ namespace
         diag::count(counter.c_str());
         std::string sig = (farPick ? "far|" : "near|") + chain[0] + "|" + chain[1];
         bool fresh = false;
-        EnterCriticalSection(&g_callerLock);
+        ScopedLock callerGuard(g_callerLock);
         if (g_callerSeen.size() < 32 && g_callerSeen.insert(sig).second)
             fresh = true;
-        LeaveCriticalSection(&g_callerLock);
+        callerGuard.leave();
         if (fresh && diag::takeDetail())
             kit::Diag("pick_caller").kv("who", nameOf(self->me)).kv("far", farPick).kv("range", range).kv("reach", reach)
                 .kv("gap", range - reach).kv("f1", chain[0]).kv("f2", chain[1]).kv("f3", chain[2]).emit();
@@ -554,7 +626,7 @@ namespace
 
     void noteSpeed(CharStats* st, bool isBlock, float game, float dual, float flowK = 1.0f)
     {
-        EnterCriticalSection(&g_speedLock);
+        ScopedLock speedGuard(g_speedLock);
         if (g_speed.size() > 4096)
             g_speed.clear();
         std::map<CharStats*, SpeedRec>::iterator it = g_speed.find(st);
@@ -565,7 +637,7 @@ namespace
         }
         if (isBlock) { it->second.gameBlk = game; it->second.dualBlk = dual; }
         else { it->second.gameAtk = game; it->second.dualAtk = dual; it->second.flowAtk = flowK; }
-        LeaveCriticalSection(&g_speedLock);
+        speedGuard.leave();
     }
 
     float speed_hook(CharStats* self, float weightMult, float skill, bool isBlock)
@@ -830,20 +902,20 @@ namespace
     bool cooldownOver(const Special& s, Character* me, double now)
     {
         double ms = cooldownOf(s);
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         std::map<UseKey, double>::iterator it = g_lastUse.find(UseKey(me, s.rec.data));
         bool ok = it == g_lastUse.end() || now - it->second >= ms || now < it->second;
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
         return ok;
     }
 
     void noteUse(const Special& s, Character* me, double now)
     {
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         if (g_lastUse.size() > 8192)
             g_lastUse.clear();
         g_lastUse[UseKey(me, s.rec.data)] = now;
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
     }
 
     // `nitoryu cooldown ms` holds for every move of ours, not only the finishers and the openers (a move
@@ -864,10 +936,10 @@ namespace
         double ms = plainCooldownMs(tr);
         if (ms <= 0.0)
             return true;
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         std::map<UseKey, double>::iterator it = g_lastUse.find(UseKey(me, tr.data));
         bool ok = it == g_lastUse.end() || now - it->second >= ms || now < it->second;
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
         return ok;
     }
 
@@ -877,11 +949,11 @@ namespace
         if (t == NULL || me == NULL || !techRec(t, tr) || tr.def.kind == moves::OTHER || moves::KINDS[tr.def.kind].special
             || plainCooldownMs(tr) <= 0.0)
             return;
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         if (g_lastUse.size() > 8192)
             g_lastUse.clear();
         g_lastUse[UseKey(me, tr.data)] = now;
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
         diag::count("move_cooldown_started");
     }
 
@@ -933,27 +1005,27 @@ namespace
 
     void armCross(Character* me, double now)
     {
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         if (g_crossArmed.size() > 4096)
             g_crossArmed.clear();
         g_crossArmed[me] = now;
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
     }
 
     bool crossArmed(Character* me, double now)
     {
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         std::map<Character*, double>::iterator it = g_crossArmed.find(me);
         bool on = it != g_crossArmed.end() && now >= it->second && now - it->second <= cfg::d(cfg::CROSS_ARM_MS);
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
         return on;
     }
 
     void disarmCross(Character* me)
     {
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         g_crossArmed.erase(me);
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
     }
 
     // The riposte finisher: this fighter's main blade blocked, or the second blade parried, within
@@ -976,7 +1048,7 @@ namespace
 
     void setForeignQuiet(Character* me, CombatTechniqueData* t)
     {
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         if (t != NULL)
         {
             if (g_foreignQuiet.size() > 4096)
@@ -985,15 +1057,15 @@ namespace
         }
         else
             g_foreignQuiet.erase(me);
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
     }
 
     bool foreignQuiet(Character* me, CombatTechniqueData* t)
     {
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         std::map<Character*, CombatTechniqueData*>::iterator it = g_foreignQuiet.find(me);
         bool r = it != g_foreignQuiet.end() && it->second == t;
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
         return r;
     }
 
@@ -1003,10 +1075,10 @@ namespace
         double cooldown = mugen::doubleCooldownMs(me, g_doubleCooldownMs);
         if (cooldown < g_doubleCooldownMs)
             diag::count("mugen_cooldown_used");
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         std::map<Character*, double>::iterator it = g_lastDouble.find(me);
         bool ok = it == g_lastDouble.end() || now - it->second >= cooldown || now < it->second;
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
         if (!ok)
             diag::count(counter);
         return ok;
@@ -1014,29 +1086,29 @@ namespace
 
     void noteDouble(Character* me, double now)
     {
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         if (g_lastDouble.size() > 4096)
             g_lastDouble.clear();
         g_lastDouble[me] = now;
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
     }
 
     CombatTechniqueData* lastOff(Character* me)
     {
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         std::map<Character*, CombatTechniqueData*>::iterator it = g_lastOff.find(me);
         CombatTechniqueData* r = it != g_lastOff.end() ? it->second : NULL;
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
         return r;
     }
 
     void noteOff(Character* me, CombatTechniqueData* t)
     {
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         if (g_lastOff.size() > 4096)
             g_lastOff.clear();
         g_lastOff[me] = t;
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
     }
 
     // How often each ordinary move has been played, per rank, for the whole session (all fighters of that
@@ -1053,14 +1125,19 @@ namespace
         TechRec tr;
         if (!techRec(t, tr))
             return 1.0f;
-        return tier >= 3 && tr.weightHigh >= 0.0f ? tr.weightHigh : tr.weight;
+        if (tier >= 3 && tr.weightHigh >= 0.0f)
+            return tr.weightHigh;
+        // the base strikes from rank 3: a setting
+        if (tier >= 3 && tr.baseStrike)
+            return tr.weight * cfg::f(cfg::BASE_STRIKE_WEIGHT_HIGH);
+        return tr.weight;
     }
 
     void notePlayed(int tier, CombatTechniqueData* t)
     {
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         ++g_played[pickTier(tier)][t];
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
     }
 
     // The least played of `n` candidates by played / weight (the first of equals, so the game's own order breaks
@@ -1072,7 +1149,7 @@ namespace
             w[i] = pickWeight(c[i], tier);          // before the pick lock (techRec takes g_techLock)
         CombatTechniqueData* best = NULL;
         float bestS = 0.0f;
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         std::map<CombatTechniqueData*, unsigned>& played = g_played[pickTier(tier)];
         for (int i = 0; i < n && i < 16; ++i)
         {
@@ -1086,7 +1163,7 @@ namespace
                 bestS = score;
             }
         }
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
         return best;
     }
 
@@ -1108,7 +1185,7 @@ namespace
     void emitPickBalance(double now)
     {
         std::vector<std::pair<int, std::pair<CombatTechniqueData*, unsigned> > > rows;
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         bool due = g_pickBalanceLast < 0.0 || now - g_pickBalanceLast >= PICK_BALANCE_MS || now < g_pickBalanceLast;
         if (due)
         {
@@ -1117,7 +1194,7 @@ namespace
                 for (std::map<CombatTechniqueData*, unsigned>::iterator it = g_played[k].begin(); it != g_played[k].end(); ++it)
                     rows.push_back(std::make_pair(k, *it));
         }
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
         if (!due)
             return;
         for (int k = 0; k < PICK_TIERS; ++k)
@@ -1142,7 +1219,7 @@ namespace
 
     void noteRiposte(Character* me, CombatTechniqueData* t)
     {
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         if (t != NULL)
         {
             if (g_riposte.size() > 4096)
@@ -1151,7 +1228,7 @@ namespace
         }
         else
             g_riposte.erase(me);
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
     }
 
     // Carry-over: an off-hand roll that found nothing in reach (with some mods fighters pick from
@@ -1163,24 +1240,24 @@ namespace
 
     void carryOff(Character* me, Want want, double now)
     {
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         if (g_carry.size() > 4096)
             g_carry.clear();
         Carry c = { want, now };
         g_carry[me] = c;
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
     }
 
     bool takeCarry(Character* me, double now, Want& want)
     {
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         std::map<Character*, Carry>::iterator it = g_carry.find(me);
         bool ok = it != g_carry.end() && now - it->second.t <= cfg::d(cfg::OFF_CARRY_MS) && now >= it->second.t;
         if (ok)
             want = it->second.want;
         if (it != g_carry.end())
             g_carry.erase(it);
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
         return ok;
     }
 
@@ -1192,10 +1269,10 @@ namespace
     {
         std::string key = rig + "|" + track;
         bool fresh = false;
-        EnterCriticalSection(&g_missLock);
+        ScopedLock missGuard(g_missLock);
         if (g_missSeen.size() < 64 && g_missSeen.insert(key).second)
             fresh = true;
-        LeaveCriticalSection(&g_missLock);
+        missGuard.leave();
         if (fresh)
             kit::Diag("base_tracks_missing").kv("rig", rig).kv("track", track).emit();
     }
@@ -1419,7 +1496,7 @@ namespace
     void raiseReach(CharStats* st, float target)
     {
         float cur = st->longestReachingAttack;
-        EnterCriticalSection(&g_reachLock);
+        ScopedLock reachGuard(g_reachLock);
         if (g_reachSaved.size() > 4096)
             g_reachSaved.clear();
         std::map<CharStats*, SavedReach>::iterator it = g_reachSaved.find(st);
@@ -1429,7 +1506,7 @@ namespace
         {
             if (it != g_reachSaved.end())
                 g_reachSaved.erase(it);
-            LeaveCriticalSection(&g_reachLock);
+            reachGuard.leave();
             if (ours)
                 st->longestReachingAttack = game;
             diag::count("dash_reach_kept");
@@ -1437,7 +1514,7 @@ namespace
         }
         SavedReach sr = { game, target };
         g_reachSaved[st] = sr;
-        LeaveCriticalSection(&g_reachLock);
+        reachGuard.leave();
         if (cur != target)
         {
             st->longestReachingAttack = target;
@@ -1449,7 +1526,7 @@ namespace
     // the game rewrote it since (then its own value is already there).
     void restoreReach(CharStats* st)
     {
-        EnterCriticalSection(&g_reachLock);
+        ScopedLock reachGuard(g_reachLock);
         std::map<CharStats*, SavedReach>::iterator it = g_reachSaved.find(st);
         bool have = it != g_reachSaved.end();
         SavedReach sr = { 0.0f, 0.0f };
@@ -1458,7 +1535,7 @@ namespace
             sr = it->second;
             g_reachSaved.erase(it);
         }
-        LeaveCriticalSection(&g_reachLock);
+        reachGuard.leave();
         if (!have)
             return;
         if (st->longestReachingAttack == sr.ours)
@@ -1553,6 +1630,62 @@ namespace
         return alt;
     }
 
+    // ---- pace: how often a dual fighter strikes, per second of fight (diag on) ----
+    // The last pick (chooseAttack's thread) and the main loop's frames, under g_pickLock. A frame not in
+    // CHOP_WEAPON within PACE_PICK_MS of a pick that came out NULL is waiting: in reach (range <= reach) or
+    // approaching. One `pace` line per fighter with the counts, then it restarts.
+    struct Pace
+    {
+        std::string name;
+        double lastFrame, pickAt;
+        float pickRange, pickReach;
+        bool pickNull, chopping;
+        double fightMs, chopMs, waitReachMs, approachMs;
+        int startsOurs, startsGame, wiCoolReach, wiCoolFar, wiFar;
+    };
+    std::map<Character*, Pace> g_pace;
+    const double PACE_PICK_MS = 150.0;
+
+    Pace& paceOf(Character* c)
+    {
+        std::map<Character*, Pace>::iterator it = g_pace.find(c);
+        if (it == g_pace.end())
+        {
+            Pace z = { c->displayName, -1.0, -1e9, 0.0f, 0.0f, false, false, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0 };
+            it = g_pace.insert(std::make_pair(c, z)).first;
+        }
+        return it->second;
+    }
+
+    void notePaceWalkIn(Character* c, bool cooling, bool inReach)
+    {
+        if (diag::level() == diag::OFF || c == NULL)
+            return;
+        ScopedLock pickGuard(g_pickLock);
+        if (g_pace.size() < 256)
+        {
+            Pace& pc = paceOf(c);
+            ++(!cooling ? pc.wiFar : inReach ? pc.wiCoolReach : pc.wiCoolFar);
+        }
+        pickGuard.leave();
+    }
+
+    void notePacePick(const Pick& p, CombatTechniqueData* r)
+    {
+        if (diag::level() == diag::OFF || p.self == NULL || p.self->me == NULL)
+            return;
+        ScopedLock pickGuard(g_pickLock);
+        if (g_pace.size() < 256)
+        {
+            Pace& pc = paceOf(p.self->me);
+            pc.pickAt = p.now;
+            pc.pickRange = p.range;
+            pc.pickReach = p.reach;
+            pc.pickNull = r == NULL;
+        }
+        pickGuard.leave();
+    }
+
     // ---- only my strikes ----
     // The setting ONLY_MY_STRIKES ([Main] only_my_strikes, FCS `nitoryu only my strikes`, default on): every
     // attack of a dual fighter is a record that plays a clip of ours (its [Animations] switch on). A pick that
@@ -1581,14 +1714,33 @@ namespace
         const int MAX_CAND = 16;
         CombatTechniqueData* cand[MAX_CAND];
         int ncand = 0;
+        CombatTechniqueData* seen[16];
+        int seenN[16], nseen = 0, nNone = 0, nOther = 0;
         {
             PickRedirect redirect(p.self, stance::poolSkill(p.s));
             for (int i = 0; i < 16; ++i)
             {
                 CombatTechniqueData* t = p.game();
+                if (t == NULL)
+                    ++nNone;
+                else
+                {
+                    int k = 0;
+                    while (k < nseen && seen[k] != t)
+                        ++k;
+                    if (k == nseen)
+                    {
+                        seen[nseen] = t;
+                        seenN[nseen++] = 0;
+                    }
+                    ++seenN[k];
+                }
                 std::string rig;
                 if (!oursWithClip(t) || moves::KINDS[kindOf(t)].special || !arms::hasTrack(p.self->me, t->animation, &rig))
+                {
+                    nOther += t != NULL;
                     continue;
+                }
                 if (!moveCooldownOver(t, p.self->me, p.now))
                 {
                     cooling = true;
@@ -1620,6 +1772,26 @@ namespace
             // out of reach nothing but ours is played (not another mod's long dash from 20+ beyond reach):
             // the fighter walks in and the next pick is from closer
             diag::count(cooling ? "only_ours_walk_in" : "only_ours_walk_in_far");
+            bool inReach = p.range <= p.reach;
+            diag::count(!cooling ? "walk_in_nothing_out_of_reach" : inReach ? "walk_in_cooling_in_reach"
+                        : p.range <= p.reach + 10.0f ? "walk_in_cooling_mid" : "walk_in_cooling_far");
+            notePaceWalkIn(p.self->me, cooling, inReach);
+            if (diag::takeDetail())
+            {
+                std::string draws, cool;
+                for (int k = 0; k < nseen; ++k)
+                {
+                    bool c = isNitoryuTechnique(seen[k]) && !moveCooldownOver(seen[k], p.self->me, p.now);
+                    std::string name = isNitoryuTechnique(seen[k]) ? moveName(seen[k]) : seen[k]->animation;
+                    draws += (draws.empty() ? "" : ",") + name + ":" + std::to_string((long long)seenN[k]);
+                    if (c)
+                        cool += (cool.empty() ? "" : ",") + name;
+                }
+                kit::Diag("walk_in").kv("who", nameOf(p.self->me)).kv("was", r->animation).kv("range", p.range)
+                    .kv("reach", p.reach).kv("in_reach", inReach).kv("draws", draws.empty() ? std::string("-") : draws)
+                    .kv("none", nNone).kv("not_ours", nOther).kv("cooling", cool.empty() ? std::string("-") : cool)
+                    .kv("tier", p.s.tier).emit();
+            }
             return NULL;
         }
         diag::count(alt != NULL ? "test_only_ours_swapped" : "test_only_ours_leak");
@@ -1638,7 +1810,7 @@ namespace
         noteMoveUse(r, p.self->me, p.now);
         // what each pick ends as, by move (`pick_take_<clip>`, the game's own swings as pick_take_game), and
         // the per-rank tallies every 2 min (`pick_balance`)
-        count(isNitoryuTechnique(r) ? "pick_take_" + moveName(r) : std::string("pick_take_game"));
+        count(r == NULL ? std::string("pick_take_none") : isNitoryuTechnique(r) ? "pick_take_" + moveName(r) : std::string("pick_take_game"));
         emitPickBalance(p.now);
         // Another mod's long move is not swapped for our Dash; our Dash keeps its own roll
         // (stageDash) and cooldown. A fighter with the specials keeps another mod's long dash: the
@@ -1884,6 +2056,8 @@ namespace
     // in order, each drawing from the pick's budget: the specials (Cross, then the openers), the off
     // hand (counter, carry-over, roll), the game's own pick; every result but the Cross goes through
     // finishPick.
+    CombatTechniqueData* chooseDual(Pick& p);
+
     CombatTechniqueData* choose_hook(CharStats* self, float range, float reach, CombatTechniqueData* last,
                                      bool stationary)
     {
@@ -1913,6 +2087,16 @@ namespace
         p.now = defense::clockMs();
         p.budget = tuning::PICK_BUDGET;
         hc.ours();
+        CombatTechniqueData* r = chooseDual(p);
+        notePacePick(p, r);
+        return r;
+    }
+
+    CombatTechniqueData* chooseDual(Pick& p)
+    {
+        CharStats* self = p.self;
+        const float range = p.range, reach = p.reach;
+        const stance::Info& s = p.s;
         diag::count("pick_dual");
         if (s.tier < 1)
         {
@@ -2205,6 +2389,7 @@ namespace
                             CombatTechniqueData* attack, int comboID)
     {
         HitMaterialType r = hitBy_orig(self, dir, damage, who, attack, comboID);
+        ambidex::onImpact(self, who, attack, (int)r);
         if (!g_enabled || !diag::stage() || self == NULL || who == NULL)
             return r;
         bool whoDual = stance::evaluate(who, NULL).dual;
@@ -2212,7 +2397,7 @@ namespace
         if (!(whoDual || selfDual || who->isPlayerCharacter() || self->isPlayerCharacter()))
             return r;
         float dmg = hitLanded(r) ? damage.cut + damage.blunt + damage.pierce : 0.0f;
-        EnterCriticalSection(&g_fightLock);
+        ScopedLock fightGuard(g_fightLock);
         if (g_fight.size() < 256)
         {
             Tally& a = tallyOf(who);
@@ -2227,7 +2412,7 @@ namespace
             v.dual = v.dual || selfDual;
             v.taken += dmg;
         }
-        LeaveCriticalSection(&g_fightLock);
+        fightGuard.leave();
         return r;
     }
 
@@ -2495,10 +2680,10 @@ namespace combat
     {
         if (c == NULL || t == NULL)
             return false;
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
         std::map<Character*, CombatTechniqueData*>::iterator it = g_riposte.find(c);
         bool r = it != g_riposte.end() && it->second == t;
-        LeaveCriticalSection(&g_pickLock);
+        pickGuard.leave();
         return r;
     }
 
@@ -2517,6 +2702,12 @@ namespace combat
     {
         TechRec rec;
         return techRec(t, rec) && rec.def.kind != moves::OTHER ? rec.def.clip : -1;
+    }
+
+    void recordIdOf(CombatTechniqueData* t, char* dst, size_t size)
+    {
+        TechRec rec;
+        copyText(dst, size, techRec(t, rec) && rec.data != NULL ? rec.data->stringID : std::string());
     }
 
     // The clip that stays on until the technique's track ends, -1: none. An opener that plays with or
@@ -2564,11 +2755,11 @@ namespace combat
         if (!s.dual)
             return;
         SpeedRec rec = { -1.0f, -1.0f, -1.0f, -1.0f, 1.0f };
-        EnterCriticalSection(&g_speedLock);
+        ScopedLock speedGuard(g_speedLock);
         std::map<CharStats*, SpeedRec>::iterator it = g_speed.find(st);
         if (it != g_speed.end())
             rec = it->second;
-        LeaveCriticalSection(&g_speedLock);
+        speedGuard.leave();
         float flowK = flow::speedFactor(c), flowCap = flow::capBonus(c);
         // A field that is not our last value: either the game's plain value came back, or another
         // writer (a mod's own formula) put its number there; either way it is the base now, and our
@@ -2639,9 +2830,9 @@ namespace combat
     void emitFight()
     {
         std::map<Character*, Tally> copy;
-        EnterCriticalSection(&g_fightLock);
+        ScopedLock fightGuard(g_fightLock);
         copy.swap(g_fight);
-        LeaveCriticalSection(&g_fightLock);
+        fightGuard.leave();
         for (std::map<Character*, Tally>::iterator it = copy.begin(); it != copy.end(); ++it)
         {
             const Tally& t = it->second;
@@ -2655,12 +2846,71 @@ namespace combat
         }
     }
 
+    void notePaceFrame(Character* c, CombatClass* cc)
+    {
+        if (diag::level() == diag::OFF || c == NULL || cc == NULL)
+            return;
+        double now = defense::clockMs();
+        bool fighting = cc->_isInCombatMode() && cc->_getAttackTarget().getCharacter() != NULL;
+        bool chop = cc->combatState == CHOP_WEAPON;
+        CombatTechniqueData* tech = cc->currentTechnique;
+        ScopedLock pickGuard(g_pickLock);
+        if (g_pace.size() < 256 || g_pace.count(c) != 0)
+        {
+            Pace& pc = paceOf(c);
+            double dt = pc.lastFrame >= 0.0 && now > pc.lastFrame && now - pc.lastFrame < 250.0 ? now - pc.lastFrame : 0.0;
+            pc.lastFrame = now;
+            if (!fighting)
+                pc.chopping = false;
+            else
+            {
+                pc.fightMs += dt;
+                if (chop && !pc.chopping)
+                    ++(isNitoryuTechnique(tech) ? pc.startsOurs : pc.startsGame);
+                pc.chopping = chop;
+                if (chop)
+                    pc.chopMs += dt;
+                else if (pc.pickNull && now - pc.pickAt < PACE_PICK_MS)
+                    (pc.pickRange <= pc.pickReach ? pc.waitReachMs : pc.approachMs) += dt;
+            }
+        }
+        pickGuard.leave();
+    }
+
+    void emitPace()
+    {
+        std::map<Character*, Pace> copy;
+        ScopedLock pickGuard(g_pickLock);
+        for (std::map<Character*, Pace>::iterator it = g_pace.begin(); it != g_pace.end(); ++it)
+        {
+            Pace& pc = it->second;
+            if (pc.fightMs < 1000.0)
+                continue;
+            copy.insert(*it);
+            pc.fightMs = pc.chopMs = pc.waitReachMs = pc.approachMs = 0.0;
+            pc.startsOurs = pc.startsGame = pc.wiCoolReach = pc.wiCoolFar = pc.wiFar = 0;
+        }
+        pickGuard.leave();
+        for (std::map<Character*, Pace>::iterator it = copy.begin(); it != copy.end(); ++it)
+        {
+            const Pace& pc = it->second;
+            float fs = (float)(pc.fightMs / 1000.0);
+            kit::Diag("pace").kv("who", pc.name).kv("only_mine", cfg::b(cfg::ONLY_MY_STRIKES)).kv("fight_s", fs)
+                .kv("ours", pc.startsOurs).kv("game", pc.startsGame)
+                .kv("per_s", (pc.startsOurs + pc.startsGame) / fs).kv("ours_per_s", pc.startsOurs / fs)
+                .kv("chop_s", (float)(pc.chopMs / 1000.0)).kv("wait_reach_s", (float)(pc.waitReachMs / 1000.0))
+                .kv("approach_s", (float)(pc.approachMs / 1000.0)).kv("walk_in_cool_reach", pc.wiCoolReach)
+                .kv("walk_in_cool_out", pc.wiCoolFar).kv("walk_in_far", pc.wiFar).emit();
+        }
+    }
+
     void forget(Character* c)
     {
         if (c == NULL)
             return;
         CharStats* st = c->getStats();
-        EnterCriticalSection(&g_pickLock);
+        ScopedLock pickGuard(g_pickLock);
+        g_pace.erase(c);
         for (std::map<UseKey, double>::iterator it = g_lastUse.lower_bound(UseKey(c, (GameData*)NULL));
              it != g_lastUse.end() && it->first.first == c;)
             g_lastUse.erase(it++);
@@ -2670,25 +2920,25 @@ namespace combat
         g_lastOff.erase(c);
         g_riposte.erase(c);
         g_foreignQuiet.erase(c);
-        LeaveCriticalSection(&g_pickLock);
-        EnterCriticalSection(&g_fightLock);
+        pickGuard.leave();
+        ScopedLock fightGuard(g_fightLock);
         g_fight.erase(c);
-        LeaveCriticalSection(&g_fightLock);
+        fightGuard.leave();
         if (st == NULL)
             return;
-        EnterCriticalSection(&g_speedLock);
+        ScopedLock speedGuard(g_speedLock);
         g_speed.erase(st);
-        LeaveCriticalSection(&g_speedLock);
-        EnterCriticalSection(&g_reachLock);
+        speedGuard.leave();
+        ScopedLock reachGuard(g_reachLock);
         g_reachSaved.erase(st);
-        LeaveCriticalSection(&g_reachLock);
+        reachGuard.leave();
     }
 
     int missingTrackCount()
     {
-        EnterCriticalSection(&g_missLock);
+        ScopedLock missGuard(g_missLock);
         int n = (int)g_missSeen.size();
-        LeaveCriticalSection(&g_missLock);
+        missGuard.leave();
         return n;
     }
 
@@ -2701,7 +2951,7 @@ namespace combat
     {
         std::map<std::string, std::vector<CombatTechniqueData*> > byId;
         std::map<std::string, std::string> sourceOf;        // a move's string id -> its `nitoryu timing from`
-        EnterCriticalSection(&g_techLock);
+        ScopedLock techGuard(g_techLock);
         for (std::map<CombatTechniqueData*, TechRec>::iterator it = g_tech.begin(); it != g_tech.end(); ++it)
         {
             if (it->second.data == NULL)
@@ -2710,7 +2960,7 @@ namespace combat
             if (it->second.def.kind != moves::OTHER && it->second.timingFrom[0] != '\0')
                 sourceOf[it->second.data->stringID] = it->second.timingFrom;
         }
-        LeaveCriticalSection(&g_techLock);
+        techGuard.leave();
         for (std::map<std::string, std::string>::iterator w = sourceOf.begin(); w != sourceOf.end(); ++w)
         {
             const std::string& id = w->first;
@@ -2779,7 +3029,8 @@ namespace combat
             return;
         int total, ours, third, ignored, fromFields = 0, specials;
         std::vector<TechRec> added;         // other mods' moves: one line each
-        EnterCriticalSection(&g_techLock);
+        std::vector<std::pair<GameData*, float> > strangers;   // not moves, yet drawn with ours
+        ScopedLock techGuard(g_techLock);
         total = (int)g_tech.size();
         ours = g_techOurs;
         third = g_techThird;
@@ -2794,7 +3045,11 @@ namespace combat
             if (it->second.number == 0 && added.size() < 24)
                 added.push_back(it->second);
         }
-        LeaveCriticalSection(&g_techLock);
+        techGuard.leave();
+        ScopedLock strangerGuard(g_strangerLock);
+        for (size_t i = 0; i < g_strangers.size() && strangers.size() < 8; ++i)
+            strangers.push_back(std::make_pair(g_strangers[i].data, g_strangers[i].t->initialDistance));
+        strangerGuard.leave();
         if (total == 0)
             return;
         g_techLogged = true;
@@ -2813,6 +3068,11 @@ namespace combat
                 .kv("cooldown_ms", r.def.cooldownMs).kv("min_gap", r.def.minGap).kv("max_gap", r.def.maxGap)
                 .kv("roll", r.def.roll).kv("chance", r.priority).emit();
         }
+        // another mod's record in the private pool that is not a move: it takes draws from ours
+        for (size_t i = 0; i < strangers.size(); ++i)
+            kit::Diag("pool_stranger").kv("record", strangers[i].first != NULL ? kit::recordId(strangers[i].first) : std::string("-"))
+                .kv("name", strangers[i].first != NULL ? kit::recordName(strangers[i].first) : std::string("-"))
+                .kv("distance", strangers[i].second).emit();
         if (ours == 0)
             diag::count("registry_fallback");
         if (ours + third > 0)
@@ -2837,6 +3097,7 @@ namespace combat
         InitializeCriticalSection(&g_fightLock);
         InitializeCriticalSection(&g_reachLock);
         InitializeCriticalSection(&g_techLock);
+        InitializeCriticalSection(&g_strangerLock);
         InitializeCriticalSection(&g_missLock);
         InitializeCriticalSection(&g_speedLock);
         applySettings();

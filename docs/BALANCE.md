@@ -20,7 +20,7 @@ How Nitoryu's balance works: what each stat does, which moves open when, how oft
 
 ## 2. What trains Dual Wielding
 
-The base is half the weapon XP of the exchange (`ambidexterity xp share` 0.5), applied through the game's own level curve at Dual Wielding's level, so each level is slower than the last. The game's own factors are 1 for a hit, 0.4 for a blocked attack, 0.1 for a miss and 0.1 for a block. With `xp own level` on (the default) the amount follows Dual Wielding's own level against the opponent, as the game does for every skill, so it keeps growing after the weapon skill has outgrown the opponents.
+Every impact of a fight in the dual stance trains Dual Wielding the way the game trains a weapon skill, but at Dual Wielding's own level against the opponent: the game's XP for that event (factor 1 for a hit, 0.4 for a blocked attack, 0.1 for a dodged one, 0.1 for a block), its skill-difference ratio, the race's XP modifier for the weapon's skill and the advanced options' XP factor, x 0.5 x `ambidexterity xp share` (1; the settings page's XP multiplier), through the game's own level curve, so each level is slower than the last. It does not depend on the game's melee XP call, so a plugin that replaces that call (KenshiExtensionPlugin) changes nothing. `[Training] xp_pull` (off) makes Dual Wielding below the pair's weapon skill learn up to x2 faster and above it down to x0.25.
 
 | Deed | Factor | Setting (`[Training]`) |
 |---|---|---|
@@ -28,10 +28,9 @@ The base is half the weapon XP of the exchange (`ambidexterity xp share` 0.5), a
 | a hit that lands from a move of both blades (twin, Cross, Dash, spin) | x1.5 | `xp_twin` |
 | the impacts of a riposte | x1.5 (a twin riposte: the higher of the two, not both) | `xp_riposte` |
 | anything, while a second enemy's attack reached the fighter within 5 s | x1.5 more | `xp_outnumbered`, `xp_outnumbered_ms` |
-| a hit taken | 0.25 of the Melee Defence XP of that hit | `xp_hit_taken` |
+| a hit taken | 0.5 of the Melee Defence XP the game gives for that hit, at Dual Wielding's level, halved and times the share like every gain (a quarter at the defaults) | `xp_hit_taken` |
 
 - A WEAPON's `nitoryu dual wielding xp` multiplies all of it for a pair that holds it (a training weapon).
-- Weapon XP that another plugin gives outside the game's own melee XP call trains Dual Wielding by the same share.
 - **The pair dummy:** Pair Training Dummy mkI / mkII / mkIII train Dual Wielding to 10 / 20 / 30 (the BUILDING's `output rate`), with the game's own training XP and level curve, for a character with an allowed pair in the weapon slots (`[Training] pair_dummy`). Ranks 3-5 are still earned in fights.
 
 ---

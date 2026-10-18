@@ -2,8 +2,11 @@
 // everyone else passes through.
 #pragma once
 
+#include <cstddef>
+
 class CombatTechniqueData;
 class Character;
+class CombatClass;
 
 namespace combat
 {
@@ -17,6 +20,8 @@ namespace combat
     int moveKind(CombatTechniqueData* t);
     int armsModeOf(CombatTechniqueData* t);            // the arms::Mode it plays in (`nitoryu arms`, else by kind); -1: not ours
     int attackClip(CombatTechniqueData* t);            // the record's `nitoryu clip`
+    // The string id of the technique's record ("" when the registry does not know it), for log lines.
+    void recordIdOf(CombatTechniqueData* t, char* dst, size_t size);
     // An attack clip kept on until its base track ends (the combat state ends before the track does):
     // the Dash, and a move's own full-body clip while its switch is on. -1: none.
     int tailClip(CombatTechniqueData* t);
@@ -34,6 +39,10 @@ namespace combat
     // One `fight` line per character in the last interval (stage only): impacts landed/blocked/missed,
     // damage after armour dealt and taken. Main loop, with the counts.
     void emitFight();
+    // Pace of each dual fighter (diag on): its frames in fight (main loop, Visual.cpp) and one `pace` line
+    // per fighter with the counts: attacks started per second, seconds in reach without a strike, approaching.
+    void notePaceFrame(Character* c, CombatClass* cc);
+    void emitPace();
     // One `techniques total=N ours=M` line once the game built its pool.
     void logTechniques();
     // Main loop, each drawn dual fighter: keep our speed factor in the stored attack/block speed if

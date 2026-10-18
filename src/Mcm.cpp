@@ -85,7 +85,7 @@ namespace
         bool heading;
         const char* section;    // a heading: its id
         const char* key;
-        char kind;              // T I N C S
+        char kind;              // T I N C S L (L: one item of a list key, shown as a toggle; `lowest` is the item)
         const char* def;
         double lowest, highest;
         int decimals;
@@ -144,7 +144,17 @@ namespace
         return found != NULL && !found->empty() ? found->c_str() : english;
     }
 
-    std::string rowKey(const Row& r) { return "mcm." + lower(r.section) + "." + r.key; }
+    std::string rowKey(const Row& r)
+    {
+        std::string key = "mcm." + lower(r.section) + "." + r.key;
+        if (r.kind == 'L')
+        {
+            char item[16];
+            sprintf_s(item, ".%d", (int)r.lowest);
+            key += item;
+        }
+        return key;
+    }
 
     std::string iniValue(const Row& r)
     {
@@ -178,8 +188,50 @@ namespace
         return buf;
     }
 
+    // An L row's list ([Animations] run_stances, a bit per stance) as the plugin reads it (cfg::runStances), from
+    // the ini as it is now: the key; with none, the retired run_style key; else FCS or the default, where an FCS
+    // run_style that differs from its default counts while FCS leaves run_stances at its default.
+    bool runStancesRow(const Row& r) { return r.kind == 'L' && _stricmp(r.key, "run_stances") == 0; }
+
+    std::string iniText(const char* section, const char* key)
+    {
+        char buf[512] = { 0 };
+        GetPrivateProfileStringA(section, key, "", buf, sizeof(buf), cfg::iniPath().c_str());
+        return trim(buf);
+    }
+
+    unsigned listBase(const Row& r)
+    {
+        std::string v = baseValue(r);
+        if (runStancesRow(r) && cfg::stancesOf(v) == cfg::stancesOf(cfg::defaultText(cfg::RUN_STANCES)))
+        {
+            std::string old = trim(cfg::baseText(cfg::RUN_STYLE));
+            if (!old.empty() && atoi(old.c_str()) != atoi(cfg::defaultText(cfg::RUN_STYLE)))
+                return cfg::runStyleStances(atoi(old.c_str()));
+        }
+        return cfg::stancesOf(v);
+    }
+
+    unsigned listNow(const Row& r)
+    {
+        std::string v = iniValue(r);
+        if (!v.empty())
+            return cfg::stancesOf(v);
+        if (runStancesRow(r))
+        {
+            std::string old = iniText(r.section, "run_style");
+            if (!old.empty())
+                return cfg::runStyleStances(atoi(old.c_str()));
+        }
+        return listBase(r);
+    }
+
+    unsigned itemBit(const Row& r) { return 1u << ((int)r.lowest - 1); }
+
     bool sameValue(const Row& r, const std::string& a, const std::string& b)
     {
+        if (r.kind == 'L')
+            return cfg::stancesOf(a) == cfg::stancesOf(b);
         if (r.kind == 'T')
             return (atof(a.c_str()) != 0.0) == (atof(b.c_str()) != 0.0);
         if (r.kind == 'I' || r.kind == 'N')
@@ -191,18 +243,38 @@ namespace
     int store(const Row& r, const std::string& value, char* err, unsigned errSize)
     {
         const std::string& ini = cfg::iniPath();
-        bool back = sameValue(r, value, baseValue(r));
+        bool back = sameValue(r, value, r.kind == 'L' ? cfg::stanceList(listBase(r)) : baseValue(r));
         if (back && iniValue(r).empty())
             return 0;
         if (WritePrivateProfileStringA(r.section, r.key, back ? NULL : value.c_str(), ini.c_str()))
         {
             kit::log::line(std::string("settings page: [") + r.section + "] " + r.key + (back ? " removed from the ini" : "=" + value));
+            cfg::requestRefresh();
             return 0;
         }
         if (err != NULL && errSize > 0)
             strncpy_s(err, errSize, "Nitoryu.ini could not be written", _TRUNCATE);
         kit::log::error(std::string("Nitoryu: the settings page could not write [") + r.section + "] " + r.key + " to " + ini);
         return 1;
+    }
+
+    // One box of a list: the list in force with this item set or cleared. The retired run_style key goes on the
+    // first write, so the boxes alone say what runs (the list already carries what it gave).
+    int storeItem(const Row& r, bool on, char* err, unsigned errSize)
+    {
+        unsigned bits = listNow(r);
+        bits = on ? (bits | itemBit(r)) : (bits & ~itemBit(r));
+        if (runStancesRow(r) && !iniText(r.section, "run_style").empty())
+        {
+            if (!WritePrivateProfileStringA(r.section, "run_style", NULL, cfg::iniPath().c_str()))
+            {
+                if (err != NULL && errSize > 0)
+                    strncpy_s(err, errSize, "Nitoryu.ini could not be written", _TRUNCATE);
+                return 1;
+            }
+            kit::log::line(std::string("settings page: [") + r.section + "] run_style removed from the ini (retired; run_stances says it now)");
+        }
+        return store(r, cfg::stanceList(bits), err, errSize);
     }
 
     int choiceIndex(const Row& r, const std::string& value)
@@ -219,6 +291,11 @@ namespace
         try
         {
             const Row& r = *static_cast<const Row*>(ud);
+            if (r.kind == 'L')
+            {
+                *out = (listNow(r) & itemBit(r)) != 0 ? 1 : 0;
+                return 0;
+            }
             std::string v = effective(r);
             if (r.kind == 'C')
             {
@@ -253,6 +330,8 @@ namespace
             }
             if (r.kind == 'T')
                 return store(r, value != 0 ? "1" : "0", err, errSize);
+            if (r.kind == 'L')
+                return storeItem(r, value != 0, err, errSize);
             return store(r, numberText(r, value), err, errSize);
         }
         catch (...)
@@ -355,6 +434,10 @@ namespace
         case 'T':
             api->toggleFn(api, label, tip, &getInt, &setInt, ud, flags);
             def = atof(def.c_str()) != 0.0 ? "1" : "0";
+            break;
+        case 'L':
+            api->toggleFn(api, label, tip, &getInt, &setInt, ud, flags);
+            def = (listBase(r) & itemBit(r)) != 0 ? "1" : "0";
             break;
         case 'I':
             api->integerFn(api, label, tip, &getInt, &setInt, ud, (int)r.lowest, (int)r.highest, flags);

@@ -12,6 +12,7 @@
 //   while it runs, so a rule that asks back (isDual, getInfo) gets NITORYU_E_BUSY instead of a second evaluation.
 
 #include "kit/input.h"   // Windows.h with NOMINMAX first
+#include "Lock.h"
 
 #include <tlhelp32.h>
 
@@ -53,8 +54,8 @@ namespace
 
     struct Lock
     {
-        Lock() { EnterCriticalSection(&g_lock); }
-        ~Lock() { LeaveCriticalSection(&g_lock); }
+        Lock() { held::enter(g_lock); }
+        ~Lock() { held::leave(g_lock); }
     };
 
     struct Sub
@@ -201,39 +202,48 @@ namespace
     // ---- the guards around a call into an addon ----
     // No C++ object lives in these frames. A stack overflow is not caught: swallowed, the next one would end
     // the game with no dump.
+    // An addon may call back into the API, which takes our locks: a fault under one leaves them (Lock.h).
 
     bool callInit(NitoryuAddon_InitFn fn, const NitoryuApi* table)
     {
+        int mark = held::depth();
         __try { fn(table); return true; }
         __except (GetExceptionCode() == EXCEPTION_STACK_OVERFLOW ? EXCEPTION_CONTINUE_SEARCH : EXCEPTION_EXECUTE_HANDLER)
         {
+            held::releaseSince(mark);
             return false;
         }
     }
 
     bool callEvent(NitoryuEventFn fn, const NitoryuEvent* ev, void* userData)
     {
+        int mark = held::depth();
         __try { fn(ev, userData); return true; }
         __except (GetExceptionCode() == EXCEPTION_STACK_OVERFLOW ? EXCEPTION_CONTINUE_SEARCH : EXCEPTION_EXECUTE_HANDLER)
         {
+            held::releaseSince(mark);
             return false;
         }
     }
 
     bool callRule(NitoryuPairRuleFn fn, const NitoryuPairQuery* q, NitoryuPairAnswer* a, void* userData)
     {
+        int mark = held::depth();
         __try { fn(q, a, userData); return true; }
         __except (GetExceptionCode() == EXCEPTION_STACK_OVERFLOW ? EXCEPTION_CONTINUE_SEARCH : EXCEPTION_EXECUTE_HANDLER)
         {
+            held::releaseSince(mark);
             return false;
         }
     }
 
     bool callFilter(NitoryuMoveFilterFn fn, const NitoryuMoveQuery* q, void* userData, int* answer)
     {
+        int mark = held::depth();
         __try { *answer = fn(q, userData); return true; }
         __except (GetExceptionCode() == EXCEPTION_STACK_OVERFLOW ? EXCEPTION_CONTINUE_SEARCH : EXCEPTION_EXECUTE_HANDLER)
         {
+            held::releaseSince(mark);
             return false;
         }
     }
@@ -517,7 +527,10 @@ namespace
             bool ok = callInit(found[i].fn, &g_table);
             g_initModule = NULL;
             if (!ok)
+            {
+                held::reportFreed();
                 diag::count("api_callback_fault");
+            }
             kit::Diag("api_addon").kv("module", found[i].name).kv("subscriptions", (int)(g_subCount - before))
                 .kv("pair_rules", (int)(g_ruleCount - rulesBefore)).kv("move_filters", (int)(g_filterCount - filtersBefore))
                 .kv("init", ok ? "ok" : "fault").emit();
@@ -564,6 +577,7 @@ namespace
             if (callEvent(s.fn, &ev, s.userData))
                 continue;
             InterlockedExchange(&s.dead, 1);
+            held::reportFreed();
             diag::count("api_callback_fault");
             kit::Diag("api_callback_fault").kv("addon", s.addon).kv("kind", "event").kv("event", q.type).emit();
         }
@@ -738,6 +752,7 @@ namespace api
             if (!ok)
             {
                 InterlockedExchange(&f.dead, 1);
+                held::reportFreed();
                 diag::count("api_callback_fault");
                 kit::Diag("api_callback_fault").kv("addon", f.addon).kv("kind", "move_filter").emit();
                 continue;
@@ -789,6 +804,7 @@ namespace api
             if (!ok)
             {
                 InterlockedExchange(&r.dead, 1);
+                held::reportFreed();
                 diag::count("api_callback_fault");
                 kit::Diag("api_callback_fault").kv("addon", r.addon).kv("kind", "pair_rule").emit();
                 continue;

@@ -219,7 +219,7 @@ int __cdecl moveFilter(const NitoryuMoveQuery* q, void* userData)
 - `api_addon module='YourAddon.dll' subscriptions=K pair_rules=R move_filters=F init='ok'`: ваша `NitoryuAddon_Init` отработала. `init='fault'`: она упала.
 - `api_pair_rule addon='...' answer=3 category_a=3 category_b=1 own_allowed=0 weight=... attack_speed=...`: правило решило про пару. одна строка на каждое разное решение (правило, две категории, ответ). answer: 1 пустить, 2 запретить, 3 пустить с двуручным.
 - `api_callback_fault addon='...' kind='event' event=N` (или `kind='pair_rule'`, `kind='move_filter'`): обработчик упал и выключен до конца сессии.
-- счетчики: `pick_skip_plugin_filter` (фильтр запретил прием), `pick_skip_move_weapons` (запретил список записи), `api_pair_allowed`, `api_pair_two_handed`, `api_pair_refused` (на каждый пересчет стойки бойца), `api_pair_no_weapon_skill` (пару пустили с категорией, для которой в игре нет навыка оружия: не считается), `api_events_dropped`, `api_callback_fault`.
+- счетчики: `pick_skip_plugin_filter` (фильтр запретил прием), `pick_skip_move_weapons` (запретил список записи), `api_pair_allowed`, `api_pair_two_handed`, `api_pair_refused` (на каждый пересчет стойки бойца), `api_pair_no_weapon_skill` (пару пустили с категорией, для которой в игре нет навыка оружия: не считается), `api_events_dropped`, `api_callback_fault`, `lock_freed_on_fault` (обработчик упал внутри вызова Nitoryu, который держал лок: лок отпущен).
 
 игрок может отключить все аддоны через `[Compat] addons=0` в `Nitoryu.ini` (сборка: настройка `nitoryu addons` в GLOBAL CONSTANTS). это для баг-репортов, чтобы понять, чей баг. читается один раз, при запуске.
 

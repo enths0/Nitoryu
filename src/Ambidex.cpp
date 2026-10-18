@@ -1,18 +1,18 @@
 // Dual Wielding (A in the code): growth and save, off-hand XP, the stats line.
 // Vanilla flows:
-//   xpMelee gives the weapon XP through the stats' current skill pointer -> growth and XP routing;
+//   every impact goes through hitByMeleeAttack -> growth, the way xpMelee trains a weapon skill;
+//   xpMelee gives the weapon XP through the stats' current skill pointer -> off-hand XP routing;
 //   the combat hooks run off the main-loop thread -> A behind one lock.
 // Save: a float in the character's STATS GameData, written after CharStats::serialise and read before
 // CharStats::updateStats.
 // Threads:
-//   xpMelee_hook, increase_hook - combat threads; increaseStat is also called by the game for every other
-//                                 skill, on any thread: it acts only on the pointer xpMelee captured on the
-//                                 same thread (thread-local t_cap*).
+//   onImpact, xpMelee_hook - combat threads.
 //   serialise_hook, updateStats_hook - save and load.  charDtor_hook - any thread.
 //   statsWindow_hook, lineResize_hook - main loop (UI).
 //   g_lock guards g_amb, g_rankMax, g_foes. Never held across a game original or a call into another module.
 
 #include "kit/input.h"   // Windows.h with NOMINMAX first
+#include "Lock.h"
 
 #include "kit/log.h"
 #include <core/Functions.h>
@@ -21,6 +21,8 @@
 #include <kenshi/Globals.h>
 #include <kenshi/Character.h>
 #include <kenshi/CharStats.h>
+#include <kenshi/GlobalConstants.h>
+#include <kenshi/RaceData.h>
 #include <kenshi/Damages.h>
 #include <kenshi/Gear.h>
 #include <kenshi/Inventory.h>
@@ -294,20 +296,10 @@ namespace
     std::map<Character*, Foes> g_foes;      // under g_lock
     std::map<std::string, float> g_listSkill;   // record id -> Dual Wielding from the lists; under g_lock
     int g_detailLeft = DETAIL_BUDGET;
-    // the weapon skills last accounted for, per dual fighter (watchWeaponXp, below)
-    struct WeaponSeen
-    {
-        int stat[2];        // StatsEnumerated of the pair's weapon skills (-1: none); one entry for a same-type pair
-        float lvl[2];       // their levels when last accounted for
-        double next;        // game ms of the next look
-    };
-    std::map<Character*, WeaponSeen> g_seen;        // under g_lock
-    const double SEEN_STEP_MS = 500.0;
-
     struct Lock
     {
-        Lock() { EnterCriticalSection(&g_lock); }
-        ~Lock() { LeaveCriticalSection(&g_lock); }
+        Lock() { held::enter(g_lock); }
+        ~Lock() { held::leave(g_lock); }
     };
 
     bool finite(float v) { return v == v && v > -1.0e6f && v < 1.0e6f; }
@@ -414,7 +406,22 @@ namespace
             return;
         hc.ours();
         float a = 0.0f;
-        if (lookup(self->me, a) && finite(a))
+        bool has = lookup(self->me, a);
+        if (!has)
+        {
+            // A is filled in when something first asks for it. A character nothing asked about since the
+            // load still has its floor (a mod's field, a list, the ini): it is saved, so the character keeps
+            // the value once that mod is gone. The seed alone is not saved: it follows the weapon skill
+            // until the character is met.
+            const char* from = "";
+            if (authored(self->me, from) >= 0.0f)
+            {
+                a = ambidex::stored(self->me);
+                has = true;
+                diag::count("ambi_saved_floor");
+            }
+        }
+        if (has && finite(a))
         {
             // A deliberate write into the save's own STATS data (not an FCS read).
             std::string key(SAVE_KEY);
@@ -521,7 +528,6 @@ namespace
         {
             Lock l;
             g_amb.erase(self);
-            g_seen.erase(self);
             g_rankMax.erase(self);
             g_foes.erase(self);
         }
@@ -538,66 +544,6 @@ namespace
         api::forget(self);
         charDtor_orig(self);
     }
-
-    // ---- growth and off-hand XP ------------------------------------------------
-
-    // Every skill gain goes through increaseStat(stat, amount, limit):
-    // stat += amount * ((limit - stat) / limit)^2, so each level is slower than the last. While our
-    // xpMelee hook runs, the raw amounts given to the weapon skill are captured here, and A is raised
-    // by the same function with its own level, so it levels like any vanilla skill (and follows mods
-    // that change the curve by hooking it).
-    __declspec(thread) float* t_capStat = NULL;
-    __declspec(thread) float t_capAmount = 0.0f;
-    __declspec(thread) float t_capLimit = 101.0f;
-    // A hit taken gives the weapon skill nothing, so the Melee Defence amount of that call is captured
-    // the same way.
-    __declspec(thread) float* t_capDefence = NULL;
-    __declspec(thread) float t_capDefenceAmount = 0.0f;
-
-    void (*increase_orig)(float&, float, float) = NULL;
-    void increase_hook(float& stat, float amount, float limit)
-    {
-        diag::HookCall hc(diag::HK_INCREASE_STAT);
-        if (t_capStat != NULL && &stat == t_capStat)
-        {
-            hc.ours();
-            t_capAmount += amount;
-            t_capLimit = limit;
-        }
-        else if (t_capDefence != NULL && &stat == t_capDefence)
-        {
-            hc.ours();
-            t_capDefenceAmount += amount;
-            t_capLimit = limit;
-        }
-        increase_orig(stat, amount, limit);
-    }
-
-    // The skill XP goes to is pointed back, and the capture ends, even when the game throws inside
-    // xpMelee.
-    struct SkillRedirect
-    {
-        CharStats* st;
-        float* saved;
-        float* prevCap;
-        float* prevDefence;
-        SkillRedirect(CharStats* s, float* to, float* defence)
-            : st(s), saved(s->pCurrentWeaponSkill), prevCap(t_capStat), prevDefence(t_capDefence)
-        {
-            if (to != NULL)
-                s->pCurrentWeaponSkill = to;
-            t_capStat = s->pCurrentWeaponSkill;
-            t_capAmount = 0.0f;
-            t_capDefence = defence;
-            t_capDefenceAmount = 0.0f;
-        }
-        ~SkillRedirect()
-        {
-            st->pCurrentWeaponSkill = saved;
-            t_capStat = prevCap;
-            t_capDefence = prevDefence;
-        }
-    };
 
     // Notes `attacker` (NULL: none) and says whether two enemies reached `me` within the window.
     bool outnumbered(Character* me, Character* attacker, double now)
@@ -637,40 +583,164 @@ namespace
 
     float atLeast0(float v) { return finite(v) && v > 0.0f ? v : 0.0f; }
 
-    // ---- Dual Wielding grows from the weapon skills' own gains ---------------------------------------------
-    // A plugin that hooks xpMelee after Nitoryu and does not call the original leaves our xpMelee_hook unused,
-    // so nothing would grow Dual Wielding. The main loop therefore watches each dual fighter's weapon skills:
-    // whatever they gained since last looked at, not already handled by our xpMelee_hook (it moves the mark
-    // after the game's XP), trains Dual Wielding by the same share and curve.
+    // ---- Dual Wielding XP -------------------------------------------------------
+    // Every impact of a fight (CharStats::hitByMeleeAttack, which no other plugin replaces) trains Dual
+    // Wielding the way the game trains a weapon skill in xpMelee, at Dual Wielding's own level:
+    // EXPERIENCE_GAIN x 0.1 x the event's factor x getSkillDifferenceRatio(A, the opponent's skill)
+    // x the race's modifier for the weapon's skill x the advanced options' XP factor, through
+    // increaseStat (limit 101, each level slower than the last), x XP_BASE_SHARE x AMB_XP_SHARE and the
+    // deed factors.
 
-    int pairStats(const stance::Info& s, int out[2])
+    // Dual Wielding learns at half a weapon skill's pace; AMB_XP_SHARE (the settings page's XP multiplier,
+    // default 1) scales that.
+    const float XP_BASE_SHARE = 0.5f;
+
+    enum XpEvent { XP_HIT, XP_WAS_BLOCKED, XP_MISSED, XP_BLOCKED_IT, XP_HIT_TAKEN };
+
+    // the weapon skill's factor per event in xpMelee; a hit taken trains Melee Defence at 2
+    const float XP_FACTOR[] = { 1.0f, 0.4f, 0.1f, 0.1f, 2.0f };
+    const char* const XP_EVENT_NAME[] = { "hit", "was_blocked", "missed", "blocked_it", "hit_taken" };
+
+    // The advanced options' factor xpMelee multiplies every gain by (GameplayOptions +0x8; the address is
+    // the global options object of each known build). 1 on any other build or for a value out of range.
+    float advancedXpFactor()
     {
-        int n = 0;
-        Weapon* w[2] = { s.main, s.off };
-        for (int i = 0; i < 2; ++i)
+        static uintptr_t addr = 0;
+        static bool looked = false;
+        if (!looked)
         {
-            StatsEnumerated st = w[i] != NULL ? stance::statFor(w[i]->category) : STAT_NONE;
-            if (st != STAT_NONE && (n == 0 || out[0] != (int)st))
-                out[n++] = (int)st;
+            looked = true;
+            KenshiLib::BinaryVersion v = KenshiLib::GetKenshiVersion();
+            std::string ver = v.GetVersion();
+            bool steam = v.GetPlatform() == KenshiLib::BinaryVersion::STEAM;
+            uintptr_t off = 0;
+            if (ver == "1.0.65")
+                off = steam ? 0x02132528 : 0x02130498;
+            else if (ver == "1.0.68")
+                off = steam ? 0x02133578 : 0x021324a8;
+            if (off != 0)
+                addr = (uintptr_t)GetModuleHandleA(NULL) + off + 0x8;
         }
-        return n;
+        if (addr == 0)
+            return 1.0f;
+        float k = *(const float*)addr;
+        return finite(k) && k >= 0.01f && k <= 100.0f ? k : 1.0f;
     }
 
-    // The levels as they are now become the mark (after our own xpMelee_hook, and on a first look).
-    void markSeen(Character* c, CharStats* st, const stance::Info& s, double next)
+    // the race's XP modifier for a skill (the game's RaceData::getStatMod), 1 for a value out of range
+    float raceXp(Character* c, StatsEnumerated st)
     {
-        int stats[2] = { -1, -1 };
-        int n = pairStats(s, stats);
-        Lock l;
-        WeaponSeen& w = g_seen[c];
-        for (int i = 0; i < 2; ++i)
-        {
-            w.stat[i] = i < n ? stats[i] : -1;
-            w.lvl[i] = i < n ? st->getStatRef((StatsEnumerated)stats[i]) : 0.0f;
-        }
-        if (next >= 0.0)
-            w.next = next;
+        RaceData* race = c != NULL ? c->getRace() : NULL;
+        if (race == NULL || st == STAT_NONE)
+            return 1.0f;
+        float k = race->getStatMod(st);
+        return finite(k) && k >= 0.0f && k <= 10.0f ? k : 1.0f;
     }
+
+    void train(Character* me, Character* foe, XpEvent ev, CombatTechniqueData* attack)
+    {
+        CharStats* self = me->getStats();
+        CharStats* fs = foe->getStats();
+        if (self == NULL || fs == NULL)
+            return;
+        stance::Info s = stance::evaluate(me, NULL);
+        bool leftHanded = !s.dual && lefty::active(me);
+        if (!s.dual && !leftHanded)
+            return;
+        Weapon* w = s.dual ? s.main : me->getCurrentWeapon();
+        StatsEnumerated weaponStat = w != NULL ? stance::statFor(w->category) : STAT_NONE;
+        float a = ambidex::stored(me);
+        bool mine = ev == XP_HIT || ev == XP_WAS_BLOCKED || ev == XP_MISSED;
+        float his = mine ? fs->getMeleeDefence(false) : fs->getMeleeAttack();
+        float ratio = self->getSkillDifferenceRatio(a, his);
+        if (con == NULL || !finite(ratio))
+            return;
+        float xp = (float)(con->EXPERIENCE_GAIN * 0.1) * XP_FACTOR[ev] * ratio * advancedXpFactor();
+        // XP_BASE_SHARE x AMB_XP_SHARE (the settings page's XP multiplier) on every gain, a hit taken included.
+        if (ev == XP_HIT_TAKEN)
+            xp *= raceXp(me, STAT_MELEE_DEFENCE) * atLeast0(cfg::f(cfg::AMB_XP_HIT_TAKEN));
+        else
+            xp *= raceXp(me, weaponStat);
+        xp *= XP_BASE_SHARE * atLeast0(cfg::f(cfg::AMB_XP_SHARE));
+        // What was done decides how much it trains.
+        float deed = 1.0f;
+        const char* deedName = "";
+        if (ev == XP_HIT_TAKEN)
+            deedName = "ambi_xp_hit_taken";
+        else if (ev == XP_BLOCKED_IT && defense::offParried(me))
+        {
+            deed = atLeast0(cfg::f(cfg::AMB_XP_PARRY));
+            deedName = "ambi_xp_parry";
+        }
+        else if (mine && ev != XP_MISSED && s.dual)
+        {
+            float twin = ev == XP_HIT && combat::isTwinTechnique(attack) ? atLeast0(cfg::f(cfg::AMB_XP_TWIN)) : 1.0f;
+            float riposte = combat::isRiposte(me, attack) ? atLeast0(cfg::f(cfg::AMB_XP_RIPOSTE)) : 1.0f;
+            if (riposte != 1.0f && riposte >= twin)
+            {
+                deed = riposte;
+                deedName = "ambi_xp_riposte";
+            }
+            else if (twin != 1.0f)
+            {
+                deed = twin;
+                deedName = "ambi_xp_twin";
+            }
+        }
+        bool many = outnumbered(me, mine ? NULL : foe, defense::clockMs());
+        if (many)
+        {
+            deed *= atLeast0(cfg::f(cfg::AMB_XP_OUTNUMBERED));
+            diag::count("ambi_xp_outnumbered");
+        }
+        if (deedName[0] != 0)
+            diag::count(deedName);
+        float byWeapon = s.dual ? weaponXp(s.main) * weaponXp(s.off) : weaponXp(w);
+        if (byWeapon != 1.0f)
+            diag::count("ambi_xp_weapon_factor");
+        // [Training] xp_pull: Dual Wielding below the weapon skill learns faster, above it slower.
+        float sMin = s.dual ? (s.skillMain < s.skillOff ? s.skillMain : s.skillOff)
+                            : (weaponStat != STAT_NONE ? self->getStat(weaponStat, false) : 0.0f);
+        float k = 1.0f;
+        if (cfg::b(cfg::AMB_XP_PULL))
+        {
+            k = 1.0f + (sMin - a) / 50.0f;
+            k = k < 0.25f ? 0.25f : (k > 2.0f ? 2.0f : k);
+        }
+        float amount = xp * deed * byWeapon * k;
+        if (!(amount > 0.0f) || !finite(amount))
+            return;
+        float next = a;
+        increaseStat(next, amount, 101.0f);
+        if (!finite(next) || !(next > a))
+            return;
+        store(me, next);
+        diag::count("ambi_grow");
+        if (leftHanded)
+            diag::count("ambi_grow_lefty");
+        if (me->isPlayerCharacter() && takeDetail())
+            kit::Diag("ambi").kv("who", me->displayName).kv("event", XP_EVENT_NAME[ev]).kv("ratio", ratio)
+                .kv("xp", amount).kv("deed", deedName).kv("deed_mult", deed).kv("outnumbered", many)
+                .kv("weapon_mult", byWeapon).kv("pull", k).kv("a_before", a).kv("a_after", next).emit();
+    }
+
+    // ---- off-hand weapon XP ---------------------------------------------------------
+    // An off-hand exchange of a pair of two weapon classes gives the game's weapon XP to the off weapon's
+    // skill: xpMelee is pointed at it for that one call. A plugin that replaces xpMelee (KEP loaded after
+    // Nitoryu) skips this; Dual Wielding does not depend on it.
+
+    // The skill XP goes to is pointed back even when the game throws inside xpMelee.
+    struct SkillRedirect
+    {
+        CharStats* st;
+        float* saved;
+        SkillRedirect(CharStats* s, float* to) : st(s), saved(s->pCurrentWeaponSkill)
+        {
+            if (to != NULL)
+                s->pCurrentWeaponSkill = to;
+        }
+        ~SkillRedirect() { st->pCurrentWeaponSkill = saved; }
+    };
 
     void (*xpMelee_orig)(CharStats*, CharStats::DeadTimeState, Character*, const Damages&) = NULL;
     void xpMelee_hook(CharStats* self, CharStats::DeadTimeState what, Character* target, const Damages& damage)
@@ -683,8 +753,7 @@ namespace
             return;
         }
         stance::Info s = stance::evaluate(me, NULL);
-        bool leftHanded = !s.dual && lefty::active(me);
-        if (!s.dual && !leftHanded)
+        if (!s.dual || s.off == NULL || s.main == NULL || s.off->category == s.main->category)
         {
             xpMelee_orig(self, what, target, damage);
             return;
@@ -700,123 +769,12 @@ namespace
                 offAttack = false;
         }
         bool offParry = what == CharStats::BLOCKED_IT && defense::offParried(me);
-        float* saved = self->pCurrentWeaponSkill;
-        // Check that getStatRef names the same field setWeapon points at.
-        if (s.main != NULL && stance::statFor(s.main->category) != STAT_NONE)
-            diag::count(&self->getStatRef(stance::statFor(s.main->category)) == saved ? "xp_ptr_match" : "xp_ptr_mismatch");
-        float* offSkill = NULL;
-        if ((offAttack || offParry) && s.off != NULL && s.main != NULL && s.off->category != s.main->category)
-        {
-            StatsEnumerated st = stance::statFor(s.off->category);
-            if (st != STAT_NONE)
-                offSkill = &self->getStatRef(st);
-        }
+        StatsEnumerated st = stance::statFor(s.off->category);
+        float* offSkill = (offAttack || offParry) && st != STAT_NONE ? &self->getStatRef(st) : NULL;
         if (offSkill != NULL)
             diag::count(offAttack ? "xp_off_attack" : "xp_off_parry");
-        else if (offAttack || offParry)
-            diag::count("xp_off_same_skill");
-        bool hitTaken = what == CharStats::WAS_HIT;
-        const float weaponLevel = offSkill != NULL ? *offSkill : *saved;     // the level the game's XP was scaled by
-        {
-            SkillRedirect redirect(self, offSkill, hitTaken ? &self->getStatRef(STAT_MELEE_DEFENCE) : NULL);
-            xpMelee_orig(self, what, target, damage);
-        }
-        if (s.dual)
-            markSeen(me, self, s, -1.0);        // this gain is handled here, not by watchWeaponXp
-        // What was done decides how much it trains.
-        float base = cfg::f(cfg::AMB_XP_SHARE) * t_capAmount;
-        // The weapon XP the game gave is scaled by the weapon skill against the opponent
-        // (getSkillDifferenceRatio, 0.1 at the floor), so once the weapon skill outgrows the opponents Dual
-        // Wielding would stall with it, however low it is. It is rebased onto Dual Wielding's own level
-        // against the same opponent skill (setting nitoryu dual wielding xp own level).
-        if (!hitTaken && base > 0.0f && cfg::b(cfg::AMB_XP_OWN_RATIO))
-        {
-            CharStats* ts = target->getStats();
-            if (ts != NULL)
-            {
-                float his = what == CharStats::BLOCKED_IT ? ts->getMeleeAttack() : ts->getMeleeDefence(false);
-                float rw = self->getSkillDifferenceRatio(weaponLevel, his);
-                float ra = self->getSkillDifferenceRatio(ambidex::stored(me), his);
-                if (rw > 0.0f && finite(ra / rw))
-                {
-                    base *= ra / rw;
-                    diag::count(ra > rw ? "ambi_xp_own_level_up" : ra < rw ? "ambi_xp_own_level_down" : "ambi_xp_own_level_same");
-                }
-            }
-        }
-        float deed = 1.0f;
-        const char* deedName = "";
-        if (hitTaken)
-        {
-            // The game's defence XP of a hit already carries the skill difference: a stronger attacker teaches more.
-            if (!(t_capDefenceAmount > 0.0f))
-                diag::count("ambi_hit_taken_no_defence_xp");
-            base = atLeast0(cfg::f(cfg::AMB_XP_HIT_TAKEN)) * t_capDefenceAmount;
-            deedName = "ambi_xp_hit_taken";
-        }
-        else if (offParry)
-        {
-            deed = atLeast0(cfg::f(cfg::AMB_XP_PARRY));
-            deedName = "ambi_xp_parry";
-        }
-        else if ((what == CharStats::ATTACK_HIT || what == CharStats::ATTACK_WAS_BLOCKED) && t_impactAttacker == me)
-        {
-            CombatClass* cc = me->getCombatClass();
-            if (cc != NULL && cc->currentTechnique == t_impactTech)
-            {
-                float twin = what == CharStats::ATTACK_HIT && combat::isTwinTechnique(t_impactTech)
-                    ? atLeast0(cfg::f(cfg::AMB_XP_TWIN)) : 1.0f;
-                float riposte = combat::isRiposte(me, t_impactTech) ? atLeast0(cfg::f(cfg::AMB_XP_RIPOSTE)) : 1.0f;
-                if (riposte != 1.0f && riposte >= twin)
-                {
-                    deed = riposte;
-                    deedName = "ambi_xp_riposte";
-                }
-                else if (twin != 1.0f)
-                {
-                    deed = twin;
-                    deedName = "ambi_xp_twin";
-                }
-            }
-        }
-        if (!(base > 0.0f) || !finite(base))
-            return;
-        bool victim = hitTaken || what == CharStats::BLOCKED_IT;
-        bool many = outnumbered(me, victim ? target : NULL, defense::clockMs());
-        if (many)
-            deed *= atLeast0(cfg::f(cfg::AMB_XP_OUTNUMBERED));
-        if (deedName[0] != 0)
-            diag::count(deedName);
-        if (many)
-            diag::count("ambi_xp_outnumbered");
-
-        float sMin = s.skillMain < s.skillOff ? s.skillMain : s.skillOff;
-        float byWeapon = weaponXp(s.main) * weaponXp(s.off);
-        if (leftHanded)
-        {
-            Weapon* w = me->getCurrentWeapon();
-            StatsEnumerated st = w != NULL ? stance::statFor(w->category) : STAT_NONE;
-            sMin = st != STAT_NONE ? self->getStat(st, false) : 0.0f;
-            byWeapon = weaponXp(w);
-            diag::count("ambi_grow_lefty");
-        }
-        if (byWeapon != 1.0f)
-            diag::count("ambi_xp_weapon_factor");
-        // Grow the character's own A, never the [Test] override (which would be saved as the real value).
-        float a = ambidex::stored(me);
-        float k = 1.0f + (sMin - a) / 50.0f;
-        k = k < 0.25f ? 0.25f : (k > 2.0f ? 2.0f : k);
-        float next = a;
-        increase_orig(next, base * k * deed * byWeapon, t_capLimit);
-        if (!finite(next) || next < a)
-            return;
-        store(me, next);
-        diag::count("ambi_grow");
-        if (me->isPlayerCharacter() && takeDetail())
-            kit::Diag("ambi").kv("who", me->displayName).kv("state", (int)what).kv("xp_amount", base)
-                .kv("deed", deedName).kv("deed_mult", deed).kv("outnumbered", many).kv("weapon_mult", byWeapon)
-                .kv("a_before", a).kv("a_after", next).kv("skill_min", sMin).kv("limit", t_capLimit)
-                .kv("off_xp", offSkill != NULL).emit();
+        SkillRedirect redirect(self, offSkill);
+        xpMelee_orig(self, what, target, damage);
     }
 
     // ---- the stats line ----------------------------------------------------------
@@ -1413,8 +1371,6 @@ namespace ambidex
                    "CharStats::updateStats");
         ok &= hook(hooks::add("CharStats::xpMelee", "ambidex", KenshiLib::GetRealAddress(&CharStats::xpMelee), xpMelee_hook, &xpMelee_orig),
                    "CharStats::xpMelee");
-        ok &= hook(hooks::add("increaseStat", "ambidex", KenshiLib::GetRealAddress(&increaseStat), increase_hook, &increase_orig),
-                   "increaseStat");
         ok &= hook(hooks::add("CharacterStatsWindow::update", "ambidex", KenshiLib::GetRealAddress(&CharacterStatsWindow::_NV_update), statsWindow_hook,
                                       &statsWindow_orig),
                    "CharacterStatsWindow::update");
@@ -1535,78 +1491,6 @@ namespace ambidex
             store(c, a);
     }
 
-    // Main loop, per dual fighter (see WeaponSeen above). Each SEEN_STEP_MS, what the pair's weapon skills
-    // gained beyond the mark (that is, outside our xpMelee_hook: another plugin's XP code, a trainer) is turned
-    // back into the XP that made it (increaseStat's curve, limit 101) and trains Dual Wielding by AMB_XP_SHARE
-    // of it, with the same pull toward the lower weapon skill as xpMelee_hook.
-    void watchWeaponXp(Character* c)
-    {
-        if (!g_enabled || c == NULL)
-            return;
-        CharStats* st = c->getStats();
-        if (st == NULL)
-            return;
-        stance::Info s = stance::evaluate(c, NULL);
-        if (!s.dual)
-            return;
-        const double now = defense::clockMs();
-        int stats[2] = { -1, -1 };
-        const int n = pairStats(s, stats);
-        float xp = 0.0f, sMin = 1000.0f;
-        {
-            Lock l;
-            std::map<Character*, WeaponSeen>::iterator it = g_seen.find(c);
-            if (it == g_seen.end())
-            {
-                WeaponSeen w;
-                for (int i = 0; i < 2; ++i)
-                {
-                    w.stat[i] = i < n ? stats[i] : -1;
-                    w.lvl[i] = i < n ? st->getStatRef((StatsEnumerated)stats[i]) : 0.0f;
-                }
-                w.next = now + SEEN_STEP_MS;
-                g_seen[c] = w;
-                return;
-            }
-            WeaponSeen& w = it->second;
-            if (now < w.next && w.next - now <= SEEN_STEP_MS * 2.0)
-                return;                         // not yet (a clock that went back starts over)
-            w.next = now + SEEN_STEP_MS;
-            for (int i = 0; i < n; ++i)
-            {
-                const float cur = st->getStatRef((StatsEnumerated)stats[i]);
-                sMin = std::min(sMin, cur);
-                for (int j = 0; j < 2; ++j)
-                {
-                    if (w.stat[j] != stats[i] || !(cur > w.lvl[j]) || !finite(cur))
-                        continue;
-                    const float f = (101.0f - w.lvl[j]) / 101.0f;
-                    if (f > 0.01f)
-                        xp += (cur - w.lvl[j]) / (f * f);
-                }
-            }
-            for (int i = 0; i < 2; ++i)
-            {
-                w.stat[i] = i < n ? stats[i] : -1;
-                w.lvl[i] = i < n ? st->getStatRef((StatsEnumerated)stats[i]) : 0.0f;
-            }
-        }
-        if (!(xp > 0.0f) || !finite(xp))
-            return;
-        float a = stored(c);
-        float k = 1.0f + (sMin - a) / 50.0f;
-        k = k < 0.25f ? 0.25f : (k > 2.0f ? 2.0f : k);
-        float next = a;
-        increase_orig(next, cfg::f(cfg::AMB_XP_SHARE) * xp * k, 101.0f);
-        if (!finite(next) || !(next > a))
-            return;
-        store(c, next);
-        diag::count("ambi_grow_watch");
-        if (c->isPlayerCharacter() && takeDetail())
-            kit::Diag("ambi_watch").kv("who", c->displayName).kv("weapon_xp", xp).kv("k", k).kv("a_before", a)
-                .kv("a_after", next).kv("skill_min", sMin).emit();
-    }
-
     float stored(Character* c)
     {
         if (c == NULL)
@@ -1709,5 +1593,17 @@ namespace ambidex
         t_impactAttacker = attacker;
         t_impactTech = attack;
         t_impactOff = offHand;
+    }
+
+    void onImpact(Character* victim, Character* attacker, CombatTechniqueData* attack, int result)
+    {
+        if (!g_enabled || victim == NULL || attacker == NULL || victim == attacker)
+            return;
+        bool landed = result != HIT_MISSED && result != HIT_SWORD;
+        train(attacker, victim, landed ? XP_HIT : result == HIT_SWORD ? XP_WAS_BLOCKED : XP_MISSED, attack);
+        if (result == HIT_SWORD)
+            train(victim, attacker, XP_BLOCKED_IT, attack);
+        else if (landed)
+            train(victim, attacker, XP_HIT_TAKEN, attack);
     }
 }

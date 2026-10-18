@@ -19,14 +19,17 @@
 #include <OgreVector3.h>
 
 #include <kenshi/Character.h>      // isFemale
+#include <kenshi/util/hand.h>      // the run stance's pick
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "Lock.h"
 #include "Arms.h"
 #include "Moves.h"
 #include "Diagnostics.h"
@@ -72,6 +75,25 @@ namespace
 #undef NITORYU_CLIP_PLAYED
 #undef NITORYU_CLIP_MISSING
     bool g_clipOn[arms::CLIP_COUNT] = { false };
+    // The held clips (ClipsGen.h NITORYU_L3_HOLDS, the registry's `hold`): the held stretch in key frames and the
+    // clip's last frame; end 0 = not a held clip. While the game keeps the block the clip goes back and forth over
+    // the stretch at its own pace (one slow settle there, so it never stops and never wobbles), then plays on.
+    struct HoldDef { int first, last, end; };
+    HoldDef g_hold[arms::CLIP_COUNT];
+    struct HoldInit
+    {
+        HoldInit()
+        {
+            memset(g_hold, 0, sizeof(g_hold));
+#define NITORYU_HOLD_SET(e, a, b, c) { g_hold[arms::e].first = a; g_hold[arms::e].last = b; g_hold[arms::e].end = c; }
+            NITORYU_L3_HOLDS(NITORYU_HOLD_SET)
+#undef NITORYU_HOLD_SET
+        }
+    } g_holdInit;
+    enum HoldPhase { HOLD_NONE, HOLD_ON, HOLD_OFF, HOLD_HIT };
+    // A blocked hit during a held back guard plays the held hit clip from the end of its hold; this many key frames
+    // later (its recovery, f34 of 45) it goes back into the hold if the game still keeps the block.
+    const int HOLD_HIT_BACK_FRAMES = 9;
     const float CLIP_IN_S = 0.06f;          // blend into the clip
     const float CLIP_OUT_S = 0.10f;         // and back to the game's pose at its end
     const float CLIP_YIELD_S = 0.10f;       // a clip gives way this fast to a swing, a block or a hit
@@ -84,7 +106,7 @@ namespace
     const float RUN_UNLOCK_MIN = 0.96f;
     const float RUN_PHASE_SNAP = 0.08f;
     const float RUN_PHASE_EASE_S = 0.10f;
-    const float RUN_STANCE_FADE_S = 0.25f;  // a full-body run stance takes over from the trail (and gives way) this fast
+    const float RUN_STANCE_FADE_S = 0.25f;  // a run stance (upper body) takes over from the trail (and gives way) this fast
     // the combat idle stances
     const float STANCE_FADE_S = 0.40f;      // into a stance from the guard and back out of it (to the guard)
     const float STANCE_CROSS_S = 0.80f;     // one rank's stance into another's (the rank changed mid-fight)
@@ -106,6 +128,15 @@ namespace
     const float POSE_JUMP_ROOT_S = 80.0f;      // ... OUR offset over the game's root changing faster than this (units a second)
     const int POSE_JUMP_DETAILS = 300;         // the pose_jump lines' own budget (the shared one is spent before the fights)
     volatile LONG g_poseJumpLines = 0;
+    volatile LONG g_runPickLines = 0;          // the run_stance_pick lines (one per fighter's first run), 40 at most
+    // Probe P29 (body parts turning round during attacks with some animation mods). While a clip of ours plays
+    // its own swing is fast, so a jump is logged only when our output turns this much more in one frame than
+    // both the pose under the layer and the clip's own keys did; and the game's own pose (what animation mods
+    // play) turning this much in one frame is a game_spin line, whoever plays it.
+    const float ATTACK_JUMP_EXCESS_DEG = 20.0f;
+    const float GAME_SPIN_DEG = 45.0f;
+    const int ATTACK_JUMP_DETAILS = 400;        // own budget: the run hold's lines must not starve these
+    volatile LONG g_attackJumpLines = 0;
     struct ClipLog { int clip; bool found; int own; int linked; float length; int tracks; float scale; const char* source; int sex; };
     std::vector<ClipLog> g_clipLog;         // under g_lock; emitted by the main loop
     std::vector<std::string> g_retimeLog;   // `base_track_retimed` lines, under g_lock
@@ -152,7 +183,51 @@ namespace
     };
 
     // The layers that weigh a clip over the pose under it (layerSlerp).
-    enum Layer { LY_TRIGGERED, LY_SPECIAL, LY_RUN, LY_RUN_STANCE, LY_STANCE, LAYER_COUNT };
+    enum Layer { LY_TRIGGERED, LY_SPECIAL, LY_RUN, LY_RUN_STANCE, LY_JOG, LY_JOG_STANCE, LY_STANCE, LAYER_COUNT };
+
+    // Probe P29: the last layer that wrote a bone this frame, for the pose_jump lines: its weight, how far the
+    // pose under it and the clip's pose turned since last frame (deg, -1: the layer just started), and whether
+    // it slerped the far way round.
+    struct LayerTrace
+    {
+        unsigned frame;         // State::frameNo it was written (others are stale)
+        signed char layer;
+        bool farWay;
+        float w, underDeg, clipDeg;
+    };
+
+    // One gait's hold (the run, the jog): the trail clip looping over the upper body in step with the legs, and
+    // the fighter's stance over it while the legs are the game's own track of that gait.
+    struct Gait
+    {
+        int clip;                                       // the trail looping (or fading out), -1: none
+        double start;                                   // game ms
+        float w;                                        // its weight, 0-1
+        double last;                                    // game ms of the last frame (the fade's step)
+        bool counted;
+        Ogre::Animation* base;                          // the rig's `run lower` / `jog lower` (NULL: none), looked up once
+        bool baseTried;
+        float phase;                                    // 0-1 along the stride pair
+        bool locked;                                    // the phase was read from the legs this frame
+        bool phaseCounted;                              // this hold's locked/free state was counted
+        int stance;                                     // the stance clip (upper body), -1: the trail alone
+        float fullW;                                    // the stance's share over the trail, 0-1 (locked legs: 1)
+        bool stanceOn, stanceCounted, stanceCounted2;
+        // For the `pose_jump` lines: the hold wanted this frame, the legs' best match to the base track (0-1, -1:
+        // not read), and how far the phase moved this frame against its own pace.
+        bool want;
+        float match, phaseStep;
+        void reset()
+        {
+            clip = stance = -1;
+            start = last = 0.0;
+            w = phase = fullW = phaseStep = 0.0f;
+            match = -1.0f;
+            base = NULL;
+            baseTried = counted = locked = phaseCounted = want = false;
+            stanceOn = stanceCounted = stanceCounted2 = false;
+        }
+    };
 
     struct State
     {
@@ -167,10 +242,16 @@ namespace
         float blendT;                               // 0..1 from `from` toward the target
         std::vector<Ogre::Quaternion> src, written, tgt, from, out, guard;
         std::vector<Ogre::Vector3> srcP, writtenP, tgtP, fromP, outP, guardP;
-        // each layer's result per bone last frame and the frame it was written (layerSlerp)
-        std::vector<Ogre::Quaternion> layerPrev[LAYER_COUNT];
+        // each layer's two poses per bone last frame, as signed quaternions (the pose under it, the clip's), and
+        // the frame they were written (layerSlerp)
+        std::vector<Ogre::Quaternion> layerUnder[LAYER_COUNT], layerClip[LAYER_COUNT];
         std::vector<unsigned> layerFrame[LAYER_COUNT];
         unsigned frameNo;                           // apply() calls, for layerFrame
+        // probe P29: the game's pose and our target last frame, the layers' traces, and what the game played
+        std::vector<Ogre::Quaternion> srcPrev, tgtPrev;
+        std::vector<LayerTrace> trace;
+        char anims[224];
+        char tech[112];
         bool haveGuard;
         double lastMs;                              // defense::frameMs() of the last update (< 0: none); blends run on game time
         int reacting;                               // arms::Reacting, set by the main loop
@@ -197,6 +278,17 @@ namespace
         bool clipSwap;                                  // a reaction replaced a playing clip: blend from the screen
         int blockKind;                                  // the held guard of the current main-hand block, -1: none
         double blockHitStart;                           // the last main-hand blocked hit (game ms), < 0: none
+        // A held clip (g_hold): its phase (HoldPhase), the clip time it samples (s), the way it goes in the hold
+        // (+1 / -1), the frame clock of its last step and when the hold began (game ms, for the log)
+        int holdPhase;
+        float holdT, holdDir;
+        double holdLastMs, holdSince;
+        // The block's zone (BlockZone) as its clip was picked, and a different one the blow now comes from with the
+        // time it was first seen (-1: none), for the repick while the block lasts
+        int blockZone, blockWantZone;
+        int lastAttackLogged;                       // the our_attack line's clip and when it was last seen
+        double lastAttackLogMs;
+        double blockWantSince;
         int attackClip;                                 // the attack clip while that technique plays, else -1
         float attackProgress;                           // its 0-1 progress (main loop)
         bool attackCounted;
@@ -207,23 +299,17 @@ namespace
         int appliedAttack;                              // the attack clip the transition was for
         bool running;                                   // main loop: CharMovement::isRunning
         bool foreign;                                   // main loop: another plugin's swing or block plays
-        int runClip;                                    // the run hold looping (or fading out), -1: none
-        double runStart;                                // game ms
-        float runW;                                     // its weight, 0-1
-        double runLast;                                 // game ms of the last frame (the fade's step)
-        bool runCounted;
-        Ogre::Animation* runBase;                       // the rig's `run lower` (NULL: none), looked up once
-        bool runBaseTried;
-        float runPhase;                                 // 0-1 along the stride pair
-        bool runLocked;                                 // the phase was read from the legs this frame
-        bool runPhaseCounted;                           // this run's locked/free state was counted
-        int runStance;                                  // this run's full-body stance (CLIP_RUN_STANCE_*), -1: the trail alone
-        int runMix;                                     // run_style 4: this fighter's stance (A or C), -1: not drawn yet
-        float runFullW;                                 // the stance's share over the trail, 0-1 (locked legs: 1)
-        bool runStanceOn, runStanceCounted, runStanceCounted2;
+        Gait run;                                       // the run hold (isRunning)
+        Gait jog;                                       // the jog hold (moving below the run, W34)
+        float gaitMix;                                  // 0 the jog .. 1 the run, eased after the speed share (updateGait)
+        double gaitLast;                                // game ms of its last step
+        bool gaitMoving;                                // moving at a jog or a run (with the hysteresis of JOG_OFF_SPEED)
+        unsigned runSeed;                               // main loop: a hash of the character's hand, picks its run stance
+        bool runSeedSet;
         // The combat idle stance looping (or fading out), -1: none; the one it is crossing from; its
         // overall weight, the cross-fade, and how much of it is standing (legs).
         bool moving;                                    // main loop: Character::getMovementSpeed > 1
+        float speed, maxSpeed;                          // main loop: CharMovement::currentSpeed, maxSpeed (log lines)
         int stCur, stPrev;
         double stStart, stPrevStart, stLast;
         int rank;                       // the fighter's rank (stance tier 0-5) picks its idle stance
@@ -234,6 +320,7 @@ namespace
         double hangT;
         int sex;                                        // 0 male, 1 female skeleton: which track file
         const std::set<std::string>* tracks;            // every track name the rig has, NULL: unknown
+        double leanLogAt;                               // frameMs of the last `lean_carry` line
     };
 
     CRITICAL_SECTION g_lock;
@@ -243,15 +330,32 @@ namespace
     std::map<std::string, std::set<std::string> > g_trackNames;
     std::set<std::string> g_trackUnknown;                   // rigs whose list looked empty
     std::map<Character*, Ogre::Skeleton*> g_byChar;
-    std::map<Character*, Ogre::Skeleton*> g_unsupported;    // rigs that failed buildRig, not retried
+    // Rigs that failed buildRig. A rig that lacks the bones or is not symmetric is never retried
+    // (retryAt 0); any other failure (a skeleton read while the appearance is being rebuilt) is retried
+    // from retryAt on, so a fighter is not left unposed for good by one bad read.
+    struct Unsupported
+    {
+        Ogre::Skeleton* sk;
+        DWORD retryAt;
+    };
+    std::map<Character*, Unsupported> g_unsupported;
+    const DWORD RIG_RETRY_MS = 2000;
     volatile LONG g_count = 0;          // lock-free "anything to do?" for the hot path
     LARGE_INTEGER g_freq;
 
-    // Slerp(w, a, b, shortestPath) takes the shorter way from a to b, and when the clip's pose and the pose
-    // under it come to stand ~180 degrees apart (a blade turned over) the shorter way switches sides from one
+    // Slerp(w, a, b, shortestPath) takes the shorter way from a to b, and when the target and the pose it
+    // blends from come to stand ~180 degrees apart (a blade turned over) the shorter way switches sides from one
     // frame to the next and the bone jumps across. Of the two ways (b and -b, the same rotation) this keeps
-    // the one nearer to what the layer gave last frame; a layer that was not on last frame, or at weight 0 or
-    // 1 (both ways give the same pose), takes the shorter way.
+    // the one nearer to what the blend gave last frame; at weight 0 or 1 (both ways give the same pose), or with
+    // no last frame, the shorter way. Only for the mode blend, whose `from` stands still: there the shorter way
+    // is always the nearer at the start. Layers over a moving pose use layerSlerp.
+    // The turn between two rotations in degrees (either sign of either one).
+    float turnDeg(const Ogre::Quaternion& a, const Ogre::Quaternion& b)
+    {
+        float d = std::fabs(a.Dot(b));
+        return d >= 1.0f ? 0.0f : 2.0f * std::acos(d) * 57.2958f;
+    }
+
     Ogre::Quaternion keptWay(float w, const Ogre::Quaternion& a, const Ogre::Quaternion& b, const Ogre::Quaternion* prev,
                              bool* longer = NULL)
     {
@@ -270,19 +374,59 @@ namespace
         return other;
     }
 
+    // A clip laid over the pose under it (weight w), the way round kept by the two poses themselves: each keeps
+    // its quaternion sign from last frame (a and -a are the same rotation, so are b and -b) and the slerp runs
+    // between those signed poses. A gap that passes half a turn mid-fade stays continuous where the shorter way
+    // would jump across, and a fade never takes the long way by chance. (Picking the way by which RESULT lies
+    // nearer to last frame's, as keptWay does, decides nothing near weight 0 or 1, where both ways are the same
+    // pose: the pick followed the pose under the layer and took the long way, 300+ degrees, in most fades of the
+    // run hold, with one-frame snaps of ~110 degrees where that way degenerated.) A layer that was off last frame,
+    // or at weight 0 or 1, starts on the shorter way.
     Ogre::Quaternion layerSlerp(State& s, Layer ly, int h, float w, const Ogre::Quaternion& a, const Ogre::Quaternion& b)
     {
-        std::vector<Ogre::Quaternion>& prev = s.layerPrev[ly];
+        std::vector<Ogre::Quaternion>& under = s.layerUnder[ly];
+        std::vector<Ogre::Quaternion>& clip = s.layerClip[ly];
         std::vector<unsigned>& at = s.layerFrame[ly];
-        if (h < 0 || h >= (int)prev.size() || h >= (int)at.size())
+        if (h < 0 || h >= (int)under.size() || h >= (int)clip.size() || h >= (int)at.size())
             return Ogre::Quaternion::Slerp(w, a, b, true);
-        bool longer = false;
-        Ogre::Quaternion r = keptWay(w, a, b, at[h] + 1 == s.frameNo ? &prev[h] : NULL, &longer);
-        if (longer)
-            diag::count("layer_kept_way");          // the longer way kept this frame (a jump avoided)
-        prev[h] = r;
+        const bool fresh = at[h] + 1 != s.frameNo;
         at[h] = s.frameNo;
-        return r;
+        LayerTrace* tr = h < (int)s.trace.size() ? &s.trace[h] : NULL;
+        if (tr != NULL)
+        {
+            tr->frame = s.frameNo;
+            tr->layer = (signed char)ly;
+            tr->w = w;
+            tr->farWay = false;
+            tr->underDeg = fresh ? -1.0f : turnDeg(a, under[h]);
+            tr->clipDeg = fresh ? -1.0f : turnDeg(b, clip[h]);
+        }
+        if (fresh || w <= 0.0f || w >= 1.0f)
+        {
+            under[h] = a;
+            clip[h] = a.Dot(b) >= 0.0f ? b : -b;
+            return Ogre::Quaternion::Slerp(w, a, b, true);
+        }
+        Ogre::Quaternion ua = a.Dot(under[h]) >= 0.0f ? a : -a;
+        Ogre::Quaternion cb = b.Dot(clip[h]) >= 0.0f ? b : -b;
+        float d = ua.Dot(cb);
+        if (d < -0.999f)
+        {
+            // the two poses meet on the far way round (a full turn about no fixed axis would follow): back to the
+            // shorter way, where they are the same pose
+            cb = -cb;
+            d = -d;
+            diag::count("layer_way_reset");
+        }
+        under[h] = ua;
+        clip[h] = cb;
+        if (d < 0.0f)
+        {
+            diag::count("layer_kept_way");          // the far way kept this frame (the gap passed half a turn)
+            if (tr != NULL)
+                tr->farWay = true;
+        }
+        return Ogre::Quaternion::Slerp(w, ua, cb, false);
     }
 
     // Reflection across the plane with unit normal n, applied to a rotation:
@@ -323,8 +467,11 @@ namespace
 
     // Builds the rig from the bind pose. False (with a counter) if the skeleton
     // is not a left-right symmetric biped with both weapon mounts.
-    bool buildRig(Ogre::Skeleton* sk, Rig& rig)
+    // `definite`: the rig itself cannot be mirrored (missing bones, not symmetric); false on a failure
+    // that a later read can pass.
+    bool buildRig(Ogre::Skeleton* sk, Rig& rig, bool& definite)
     {
+        definite = false;
         int n = (int)sk->getNumBones();
         if (n <= 0 || n > 256)
             return false;
@@ -354,6 +501,7 @@ namespace
         if (rig.prop1 < 0 || rig.prop2 < 0 || lc < 0 || rc < 0 || lu < 0 || ru < 0 || lh < 0 || rh < 0)
         {
             diag::count("arms_rig_missing_bones");
+            definite = true;
             return false;
         }
         for (int k = 0; k < 3; ++k)
@@ -418,6 +566,7 @@ namespace
         {
             diag::count("arms_rig_asymmetric");
             kit::Diag("arms_rig").kv("bones", n).kv("asymmetry", worst).kv("span", armSpan).emit();
+            definite = true;
             return false;
         }
 
@@ -1016,7 +1165,9 @@ namespace
             || k == arms::CLIP_MAIN_BLOCK || k == arms::CLIP_MAIN_IMPACT
             // the back guards
             || k == arms::CLIP_BACK_LOW || k == arms::CLIP_BACK_LOW_MAIN || k == arms::CLIP_BACK_HIGH
-            || k == arms::CLIP_BACK_HIGH_MAIN;
+            || k == arms::CLIP_BACK_HIGH_MAIN
+            // the held ones: the back guards
+            || (k >= 0 && k < arms::CLIP_COUNT && g_hold[k].end > 0);
     }
 
     // Reactions to a hit: they replace whatever clip plays.
@@ -1073,6 +1224,65 @@ namespace
                          : (high ? arms::CLIP_BACK_HIGH : arms::CLIP_BACK_LOW);
     }
 
+    // The held back guard of the main blade for a block from behind (the game's "Block up rear" / "Block right
+    // rear": CUT_REAR_DOWNWARD -> high, CUT_REAR_RIGHT -> low), from the back guard's rank; -1: the game's own
+    // ([Animations] back_guard_hold off, or under the rank).
+    int heldBackClip(int dir, int rank)
+    {
+        if (!g_clipOn[arms::CLIP_BACK_LOW_MAIN_HELD] || rank < cfg::i(cfg::BACK_GUARD_MIN_TIER))
+            return -1;
+        return dir == CUT_REAR_DOWNWARD ? arms::CLIP_BACK_HIGH_MAIN_HELD : arms::CLIP_BACK_LOW_MAIN_HELD;
+    }
+
+    // Its blocked hit: the held hit clip of the same guard.
+    int heldHitClip(int held)
+    {
+        if (held == arms::CLIP_BACK_HIGH_MAIN_HELD)
+            return g_clipOn[arms::CLIP_BACK_HIGH_MAIN_HELD_HIT] ? (int)arms::CLIP_BACK_HIGH_MAIN_HELD_HIT : -1;
+        if (held == arms::CLIP_BACK_LOW_MAIN_HELD)
+            return g_clipOn[arms::CLIP_BACK_LOW_MAIN_HELD_HIT] ? (int)arms::CLIP_BACK_LOW_MAIN_HELD_HIT : -1;
+        return -1;
+    }
+
+    // Where the blow of a block comes from, for its clip: from behind (the game's rear block, high or low), outside the
+    // dual block's front cone (left / right of the facing), or the front.
+    enum BlockZone { ZONE_FRONT, ZONE_REAR_HIGH, ZONE_REAR_LOW, ZONE_SIDE_L, ZONE_SIDE_R, ZONE_DODGE };
+    const double BLOCK_REPICK_MS = 120.0;   // a new side must last this long before the block's clip follows it
+    volatile LONG g_repickLines = 0;
+    const int REPICK_DETAILS = 60;
+
+    // The zone with the sides folded into the front (they are not judged during a block, see the repick).
+    int rearKey(int zone) { return zone == ZONE_SIDE_L || zone == ZONE_SIDE_R ? ZONE_FRONT : zone; }
+
+    int blockZone(const arms::FrameInput& in)
+    {
+        if (in.blockDir == arms::BLOCK_DIR_DODGE)
+            return ZONE_DODGE;
+        if (in.blockDir == CUT_REAR_DOWNWARD)
+            return ZONE_REAR_HIGH;
+        if (in.blockDir == CUT_REAR_LEFT || in.blockDir == CUT_REAR_RIGHT)
+            return ZONE_REAR_LOW;
+        float cone = cfg::f(cfg::DUAL_BLOCK_CONE);
+        if (cone < 180.0f && std::fabs(in.blockFaceDeg) < 900.0f && std::fabs(in.blockFaceDeg) > cone)
+            return in.blockFaceDeg > 0.0f ? ZONE_SIDE_L : ZONE_SIDE_R;
+        return ZONE_FRONT;
+    }
+
+    // The clip of a block from that zone: the held back guard from behind (held while the game keeps the block, V14),
+    // the two-blade guards in front; -1: the game's own (outside the cone, a dodge, a switch off, under the back
+    // guard's rank).
+    int blockClipOf(int zone, const arms::FrameInput& in)
+    {
+        switch (zone)
+        {
+        case ZONE_REAR_HIGH: return heldBackClip(CUT_REAR_DOWNWARD, in.rank);
+        case ZONE_REAR_LOW: return heldBackClip(CUT_REAR_RIGHT, in.rank);
+        // outside the cone: the game's own one-blade block; a block that turns there lets go of ours
+        case ZONE_FRONT: return blockClipFor(in.blockDir);
+        default: return -1;
+        }
+    }
+
     // The off-hand parry's clip: the one-blade block when [Animations] offhand_block is on, else the high
     // block, else none (the parry pose).
     int parryClip()
@@ -1082,8 +1292,148 @@ namespace
         return g_clipOn[arms::CLIP_BLOCK_LEFT] ? (int)arms::CLIP_BLOCK_LEFT : -1;
     }
 
+    volatile LONG g_leanLines = 0;
+    const int LEAN_DETAILS = 40;
+    const float LEAN_LOG_DEG = 8.0f;
+
+    float pitchDeg(const Ogre::Quaternion& q, const Ogre::Quaternion& ref)
+    {
+        Ogre::Quaternion d = q * ref.Inverse();
+        if (d.w < 0.0f)
+            d = -d;
+        return 2.0f * std::atan2(d.x, d.w) * 57.2958f;      // about model side (Ogre X)
+    }
+
+    // Upper-body clip over another pelvis: Spine takes the turn between the two pelvises, so the chest sits as in the clip.
+    void carryLean(State& s, const Ogre::Animation::OldNodeTrackList& tl, const Ogre::TimeIndex& ti, float w,
+                   int clip, const char* layer)
+    {
+        const Rig& rig = s.rig;
+        const int sp0 = rig.spine[0];
+        const int pel = sp0 >= 0 ? rig.parent[sp0] : -1;
+        if (w <= 0.0f || !cfg::b(cfg::LEAN_CARRY) || rig.root < 0 || pel < 0 || rig.parent[pel] != rig.root)
+            return;
+        Ogre::Animation::OldNodeTrackList::const_iterator r = tl.find((unsigned short)rig.root);
+        Ogre::Animation::OldNodeTrackList::const_iterator p = tl.find((unsigned short)pel);
+        if (r == tl.end() || p == tl.end() || r->second == NULL || p->second == NULL)
+            return;
+        Ogre::TransformKeyFrame kf(NULL, 0.0f);
+        r->second->getInterpolatedKeyFrame(ti, &kf);
+        Ogre::Quaternion clipPel = rig.bindQ[rig.root] * kf.getRotation();
+        p->second->getInterpolatedKeyFrame(ti, &kf);
+        clipPel = clipPel * (rig.bindQ[pel] * kf.getRotation());
+        Ogre::Quaternion gamePel = s.tgt[rig.root] * s.tgt[pel];
+        // the whole turn: the spine keys undo the clip's hip yaw too
+        Ogre::Quaternion lean = gamePel.Inverse() * clipPel;
+        lean.normalise();
+        float deg = turnDeg(lean, Ogre::Quaternion::IDENTITY);
+        if (deg < 0.1f)
+            return;
+        lean = Ogre::Quaternion::Slerp(w, Ogre::Quaternion::IDENTITY, lean, true);
+        s.tgt[sp0] = lean * s.tgt[sp0];
+        diag::count("lean_carry_frame");
+        if (deg * w < LEAN_LOG_DEG)
+            return;
+        diag::count("lean_carry_big");
+        double now = defense::frameMs();
+        if (now - s.leanLogAt < 150.0 || InterlockedIncrement(&g_leanLines) > diag::budget(LEAN_DETAILS))
+            return;
+        s.leanLogAt = now;
+        // signed pitch vs the bind pose, + = forward
+        const int sp1 = rig.spine[1], sp2 = rig.spine[2];
+        Ogre::Quaternion bindPel = rig.bindQ[rig.root] * rig.bindQ[pel];
+        Ogre::Quaternion bindChest = bindPel * rig.bindQ[sp0] * rig.bindQ[sp1] * rig.bindQ[sp2];
+        Ogre::Quaternion clipChest = clipPel;
+        for (int k = 0; k < 3; ++k)
+        {
+            int h = rig.spine[k];
+            Ogre::Animation::OldNodeTrackList::const_iterator it = tl.find((unsigned short)h);
+            Ogre::Quaternion q = rig.bindQ[h];
+            if (it != tl.end() && it->second != NULL)
+            {
+                it->second->getInterpolatedKeyFrame(ti, &kf);
+                q = q * kf.getRotation();
+            }
+            clipChest = clipChest * q;
+        }
+        Ogre::Quaternion outChest = s.tgt[rig.root] * s.tgt[pel] * s.tgt[sp0] * s.tgt[sp1] * s.tgt[sp2];
+        kit::Diag("lean_carry").kv("who", s.who != NULL ? std::string(s.who->displayName) : std::string("?"))
+            .kv("layer", layer).kv("track", clip >= 0 ? CLIP_TRACK[clip] : "?").kv("deg", deg).kv("w", w)
+            .kv("game_pel", pitchDeg(gamePel, bindPel)).kv("clip_pel", pitchDeg(clipPel, bindPel))
+            .kv("clip_chest", pitchDeg(clipChest, bindChest)).kv("out_chest", pitchDeg(outChest, bindChest))
+            .kv("moving", s.moving).kv("anims", s.anims)
+            .emit();
+    }
+
     // Overlays the playing clip on the target pose (spine, neck, head, arms,
     // blade mounts). False when no clip plays (none asked, ended, or missing).
+    volatile LONG g_holdLines = 0;
+    volatile LONG g_attackLines = 0;
+    const int ATTACK_LINE_DETAILS = 2000;       // own budget: every attack of a long test
+    const double ATTACK_LINE_GAP_MS = 600.0;
+    const int HOLD_DETAILS = 60;
+
+    // The clock of a held clip for this frame (s.holdT, seconds into the clip): the way in at the clip's own pace,
+    // back and forth over the held stretch while the game keeps the block (mode BLOCK with this clip as the block's),
+    // then on to the end from wherever the hold was (the way out). A held hit (HOLD_HIT) plays on from the end of
+    // the hold and, after its recovery, goes back into the hold of the block's clip if the block still lasts.
+    // Returns the clip it switched to (back into the hold), else -1.
+    int heldTime(State& s, int k, float len, Mode mode)
+    {
+        const HoldDef& hd = g_hold[k];
+        const double now = defense::frameMs();
+        float dt = s.holdLastMs < 0.0 ? 0.0f : (float)(std::max(0.0, std::min(100.0, now - s.holdLastMs)) / 1000.0);
+        s.holdLastMs = now;
+        const float fs = len / (float)hd.end, a0 = hd.first * fs, a1 = hd.last * fs;
+        if (s.holdT < 0.0f)
+            s.holdT = a1;                   // entered at the end of the hold (a held hit, or back from one)
+        const bool blocking = mode == BLOCK && s.blockKind >= 0;
+        if (s.holdPhase == HOLD_ON && !(blocking && s.blockKind == k))
+        {
+            s.holdPhase = HOLD_OFF;
+            diag::count("held_clip_release");
+            if (s.holdSince >= 0.0 && InterlockedIncrement(&g_holdLines) <= diag::budget(HOLD_DETAILS))
+                kit::Diag("held_clip_release").kv("who", s.who != NULL ? std::string(s.who->displayName) : std::string("?"))
+                    .kv("track", CLIP_TRACK[k]).kv("held_ms", (int)(now - s.holdSince)).kv("frame", s.holdT / fs)
+                    .kv("mode", (int)mode).emit();
+        }
+        if (s.holdPhase == HOLD_ON && s.holdT + dt >= a0)
+        {
+            if (s.holdSince < 0.0)
+            {
+                s.holdSince = now;
+                diag::count("held_clip_hold_start");
+            }
+            s.holdT += s.holdDir * dt;
+            if (s.holdT >= a1)
+            {
+                s.holdT = std::max(a0, a1 - (s.holdT - a1));
+                s.holdDir = -1.0f;
+                diag::count("held_clip_turn");
+            }
+            else if (s.holdT <= a0)
+            {
+                s.holdT = std::min(a1, a0 + (a0 - s.holdT));
+                s.holdDir = 1.0f;
+            }
+            return -1;
+        }
+        s.holdT += dt;                      // the way in, the way out, a held hit
+        if (s.holdPhase == HOLD_HIT && blocking && s.blockKind != k && g_hold[s.blockKind].end > 0
+            && s.holdT >= a1 + HOLD_HIT_BACK_FRAMES * fs)
+        {
+            int back = s.blockKind;
+            s.clip = back;
+            s.holdPhase = HOLD_ON;
+            s.holdT = -1.0f;                // its own end of the hold, going back into it
+            s.holdDir = -1.0f;
+            s.clipSwap = true;              // from the screen, not a snap
+            diag::count("held_clip_back_to_hold");
+            return back;
+        }
+        return -1;
+    }
+
     bool applyClip(Ogre::Skeleton* sk, State& s, Mode mode)
     {
         if (s.clip < 0)
@@ -1103,13 +1453,25 @@ namespace
         }
         float len = a->getLength();
         float age = (float)((defense::frameMs() - s.clipStart) / 1000.0);   // frame clock, no lock
-        if (age >= len || age < -0.5f)
+        // t: the clip time sampled. The clip's age, or for a held clip its own clock (heldTime).
+        float t = age;
+        if (s.holdPhase != HOLD_NONE && g_hold[k].end > 0)
+        {
+            int back = heldTime(s, k, len, mode);
+            if (back >= 0)
+                return applyClip(sk, s, mode);      // back into the hold after a blocked hit: that clip now
+            t = s.holdT;
+        }
+        if (t >= len || age < -0.5f)
         {
             s.clip = -1;
+            s.holdPhase = HOLD_NONE;
             return false;
         }
         if (age < 0.0f)
             age = 0.0f;
+        if (t < 0.0f)
+            t = 0.0f;
         if (!s.clipCounted)
         {
             s.clipCounted = true;
@@ -1156,11 +1518,11 @@ namespace
                 return false;
             }
         }
-        float in = std::min(1.0f, age / CLIP_IN_S), out = std::min(1.0f, (len - age) / CLIP_OUT_S);
+        float in = std::min(1.0f, t / CLIP_IN_S), out = std::min(1.0f, (len - t) / CLIP_OUT_S);
         float env = in * in * (3.0f - 2.0f * in) * out * out * (3.0f - 2.0f * out) * give * give * (3.0f - 2.0f * give);
         const Rig& rig = s.rig;
         const Ogre::Animation::OldNodeTrackList& tl = a->_getOldNodeTrackList();
-        Ogre::TimeIndex ti(age);
+        Ogre::TimeIndex ti(t);
         Ogre::TransformKeyFrame kf(NULL, 0.0f);
         // A full-body triggered clip (the dual block impacts, the one-blade blocks) also drives the
         // root, the pelvis and the legs, and the root's height only: the game keeps the ground position.
@@ -1185,6 +1547,8 @@ namespace
                 s.rootDriven = true;
             }
         }
+        if (!body)
+            carryLean(s, tl, ti, env, k, "clip");
         if (body && diag::stage())
             diag::count("l3_full_body_reaction_frame");
         // The block clips are authored facing forward on the vanilla block's body. Another mod's
@@ -1253,6 +1617,8 @@ namespace
                 s.rootDriven = true;
             }
         }
+        if (!body)
+            carryLean(s, tl, ti, env, k, "attack");
         if (body && diag::stage())      // per-frame counter, stage only
             diag::count("l3_full_body_frame");
         return true;
@@ -1263,6 +1629,18 @@ namespace
     // head wobbles. The game's time in that track is not readable from here; the legs' pose is.
     // legMatch: how close the two thighs of the animated pose are to `run lower` at time t (1: the same).
     const char* RUN_BASE_TRACK = "run lower";
+    const char* JOG_BASE_TRACK = "jog lower";
+    // The jog hold plays while the fighter moves at least this fast and is not running (isRunning: from
+    // about 0.85 x maxSpeed). The game blends `jog lower` in from 14 to full at 45 (run lower from 45); under 30
+    // the legs are mostly the walk.
+    const float JOG_MIN_SPEED = 30.0f;
+    const float JOG_OFF_SPEED = 25.0f;          // and stays on down to this (no flicker at the walk's line)
+    // The run and the jog cross-fade by the speed share (speed / maxSpeed), not at isRunning: the game flips that
+    // at 0.85 several times a second while the speed hovers there, and each flip restarted the holds. The mix
+    // follows the share from GAIT_MIX_LO (all jog) to GAIT_MIX_HI (all run), at most a full swing in GAIT_MIX_S.
+    const float GAIT_MIX_LO = 0.78f;
+    const float GAIT_MIX_HI = 0.90f;
+    const float GAIT_MIX_S = 0.40f;
     const float RUN_MATCH_MIN = 0.985f;        // mean |dot| of the two thighs: ~20 deg off
     float legMatch(const State& s, Ogre::OldNodeAnimationTrack* const tr[2], float t)
     {
@@ -1299,19 +1677,19 @@ namespace
         return NULL;
     }
 
-    // The stride's phase (0-1 along `run lower`) read from the legs; false: no such track on this
-    // rig, or the legs are not in it closer than minMatch (another mod's run, a blend into a walk).
-    bool legPhase(Ogre::Skeleton* sk, State& s, float minMatch, float& phase, float& baseLen)
+    // The stride's phase (0-1 along the gait's base track) read from the legs; false: no such track on this
+    // rig, or the legs are not in it closer than minMatch (another mod's run or jog, a blend into a walk).
+    bool legPhase(Ogre::Skeleton* sk, State& s, Gait& g, const char* track, float minMatch, float& phase, float& baseLen)
     {
         const Rig& rig = s.rig;
         if (rig.thigh[0] < 0 || rig.thigh[1] < 0 || rig.thigh[0] >= rig.n || rig.thigh[1] >= rig.n)
             return false;
-        if (!s.runBaseTried)
+        if (!g.baseTried)
         {
-            s.runBaseTried = true;
-            s.runBase = findAnimationLinked(sk, RUN_BASE_TRACK);
+            g.baseTried = true;
+            g.base = findAnimationLinked(sk, track);
         }
-        Ogre::Animation* base = s.runBase;
+        Ogre::Animation* base = g.base;
         if (base == NULL || base->getLength() <= 0.0f)
             return false;
         Ogre::OldNodeAnimationTrack* tr[2] = { NULL, NULL };
@@ -1334,6 +1712,7 @@ namespace
                 bt = step * (float)i;
             }
         }
+        g.match = best;
         if (best < minMatch)
             return false;
         float lo = bt - step, hi = bt + step;       // the match is smooth round its top: narrow in on it
@@ -1353,132 +1732,206 @@ namespace
         return true;
     }
 
-    // The full-body stance of a run by [Animations] run_style (nitoryu run style): 0 none (the trail alone),
-    // 1-3 stance 1-3, 4 stance 1 or 3, drawn once per fighter. A stance whose track is missing leaves the
-    // trail alone.
-    int runStanceFor(State& s)
+    // A fighter's run stance (1-4) among the ticked ones (bits, cfg::runStances): none = 4, the trail.
+    int runStanceOf(unsigned seed, unsigned bits)
     {
-        int style = cfg::i(cfg::RUN_STYLE);
-        if (style == 4)
-        {
-            if (s.runMix < 0)
-                s.runMix = (rand() & 1) ? 3 : 1;
-            style = s.runMix;
-        }
-        diag::count(style == 1 ? "run_style_stance_1" : style == 2 ? "run_style_stance_2" : style == 3 ? "run_style_stance_3"
-                    : "run_style_trail");
+        int stances[4], n = 0;
+        for (int k = 0; k < 4; ++k)
+            if (bits & (1u << k))
+                stances[n++] = k + 1;
+        return n == 0 ? 4 : stances[seed % (unsigned)n];
+    }
+
+    // The character's hand (index, serial: what the save keeps for every object) mixed into one number.
+    unsigned runSeedOf(unsigned index, unsigned serial)
+    {
+        unsigned h = index * 0x9E3779B1u ^ (serial + 0x7F4A7C15u + (index << 6) + (index >> 2));
+        h ^= h >> 16;
+        h *= 0x85EBCA6Bu;
+        h ^= h >> 13;
+        return h;
+    }
+
+    // The stance of a run (its upper body over the game's legs) among the ticked [Animations] run_stances
+    // (nitoryu run stances; cfg::runStances): 1-3 stance 1-3, 4 (or none ticked) the trail alone; on the jog, the
+    // same stance's jog clip (W34). With several
+    // ticked, the fighter's own: its hand's hash (runSeed) mod the count, so it holds across saves and loads
+    // with nothing saved, and changes only when the ticked set does. A stance whose track is missing leaves the
+    // trail alone.
+    int runStanceFor(State& s, bool jog)
+    {
+        unsigned bits = cfg::runStances();
+        int style = runStanceOf(s.runSeed, bits);
+        if ((bits & (bits - 1)) != 0 && !jog)
+            diag::count(s.runSeedSet ? "run_stance_pick_by_id" : "run_stance_pick_no_id");
+        if (!jog)
+            diag::count(style == 1 ? "run_style_stance_1" : style == 2 ? "run_style_stance_2" : style == 3 ? "run_style_stance_3"
+                        : "run_style_trail");
         switch (style)
         {
-        case 1:  return arms::CLIP_RUN_STANCE_A;
-        case 2:  return arms::CLIP_RUN_STANCE_B;
-        case 3:  return arms::CLIP_RUN_STANCE_C;
+        case 1:  return jog ? arms::CLIP_JOG_STANCE_A : arms::CLIP_RUN_STANCE_A;
+        case 2:  return jog ? arms::CLIP_JOG_STANCE_B : arms::CLIP_RUN_STANCE_B;
+        case 3:  return jog ? arms::CLIP_JOG_STANCE_C : arms::CLIP_RUN_STANCE_C;
         default: return -1;
         }
     }
 
-    // A run hold (CLIP_RUN_*): loops over the upper body while the fighter runs in the plain
-    // guard, in step with the legs (legPhase), fading in and out. The legs, pelvis and bob stay
-    // the game's, unless a full-body stance (runStanceFor) is laid over it while the legs are locked.
-    void applyRunClip(Ogre::Skeleton* sk, State& s, Mode mode, bool other)
+    // A gait's hold: the run (CLIP_RUN_*, while the fighter runs) or the jog (CLIP_JOG_*, W34: moving at
+    // JOG_MIN_SPEED or more without running) loops its trail over the upper body in the plain guard, in step with
+    // the legs (legPhase on `run lower` / `jog lower`), fading in and out; the two cross-fade over RUN_FADE_S at
+    // the game's run line. The legs, pelvis and bob stay the game's; a stance (runStanceFor) lays its upper body
+    // and lean over it while the legs are locked.
+    void updateGait(State& s)
     {
-        bool want = s.running && mode == MIRROR && !other && !s.foreign && s.reacting == arms::REACT_NONE
-                    && g_clipOn[arms::CLIP_RUN_TRAIL];
+        double now = defense::frameMs();
+        float dt = (float)std::max(0.0, std::min(250.0, now - s.gaitLast)) / 1000.0f;
+        s.gaitLast = now;
+        s.gaitMoving = s.running || (s.moving && s.speed >= (s.gaitMoving ? JOG_OFF_SPEED : JOG_MIN_SPEED));
+        float target = s.running ? 1.0f : 0.0f;
+        if (s.maxSpeed > 1.0f)
+            target = std::min(1.0f, std::max(0.0f, (s.speed / s.maxSpeed - GAIT_MIX_LO) / (GAIT_MIX_HI - GAIT_MIX_LO)));
+        if (s.run.clip < 0 && s.jog.clip < 0)
+            s.gaitMix = target;                 // from a stand or a walk: no fade from the other gait
+        else
+            s.gaitMix += std::min(dt / GAIT_MIX_S, std::max(-dt / GAIT_MIX_S, target - s.gaitMix));
+    }
+
+    void applyGait(Ogre::Skeleton* sk, State& s, Gait& g, bool jog, Mode mode, bool other)
+    {
+        const int trail = jog ? arms::CLIP_JOG_TRAIL : arms::CLIP_RUN_TRAIL;
+        // both holds stay on over the whole jog-to-run band (the run under, the jog over it by 1 - gaitMix), so
+        // neither restarts when the speed hovers at the line; with the jog's switch off the run keeps isRunning
+        bool gaitOn = jog || g_clipOn[arms::CLIP_JOG_TRAIL] ? s.gaitMoving : s.running;
+        bool want = gaitOn && mode == MIRROR && !other && !s.foreign && s.reacting == arms::REACT_NONE
+                    && g_clipOn[trail];
         double now = defense::frameMs();       // frame clock, no lock
-        float dt = (float)std::max(0.0, std::min(250.0, now - s.runLast)) / 1000.0f;
-        s.runLast = now;
-        if (want && s.runClip < 0)
+        float dt = (float)std::max(0.0, std::min(250.0, now - g.last)) / 1000.0f;
+        g.last = now;
+        if (want != g.want && (want || g.clip >= 0))
+        {
+            // the run hold switching on or off (run <-> walk, a swing, a stagger): its fade starts here
+            diag::count(jog ? (want ? "jog_hold_edge_on" : "jog_hold_edge_off") : (want ? "run_hold_edge_on" : "run_hold_edge_off"));
+            if (InterlockedIncrement(&g_poseJumpLines) <= diag::budget(POSE_JUMP_DETAILS))
+                kit::Diag(jog ? "jog_hold_edge" : "run_hold_edge").kv("who", s.who != NULL ? std::string(s.who->displayName) : std::string("?"))
+                    .kv("on", want).kv("running", s.running).kv("mode", (int)mode).kv("reacting", s.reacting)
+                    .kv("run_w", g.w).kv("run_stance", g.stance).kv("run_full_w", g.fullW)
+                    .kv("run_locked", g.locked).kv("speed", s.speed).kv("max_speed", s.maxSpeed)
+                    .kv("speed_share", s.maxSpeed > 0.0f ? s.speed / s.maxSpeed : 0.0f).kv("gait_mix", s.gaitMix).emit();
+        }
+        g.want = want;
+        g.match = -1.0f;
+        g.phaseStep = 0.0f;
+        if (want && g.clip < 0)
         {
             // always the trail
-            s.runClip = arms::CLIP_RUN_TRAIL;
-            s.runStart = now;
-            s.runW = 0.0f;
-            s.runCounted = false;
-            s.runPhaseCounted = false;
-            s.runStance = runStanceFor(s);
-            s.runFullW = 0.0f;
-            s.runStanceCounted = false;
-            s.runStanceCounted2 = false;
+            g.clip = trail;
+            g.start = now;
+            g.w = 0.0f;
+            g.counted = false;
+            g.phaseCounted = false;
+            g.stance = runStanceFor(s, jog);
+            g.fullW = 0.0f;
+            g.stanceCounted = false;
+            g.stanceCounted2 = false;
         }
-        if (s.runClip < 0)
+        if (g.clip < 0)
             return;
         // A swing or a block cuts the run hold in CLIP_YIELD_S instead of the slower run fade, so no
         // attack (ours or another mod's) starts under it; the frames that still overlap are counted.
         // A stagger or a fall cuts it as fast.
         bool attack = mode == HOLD || mode == SWAP || mode == TWIN || mode == BLOCK || s.foreign
                       || s.reacting != arms::REACT_NONE;
-        if (attack && s.runW > 0.0f)
-            diag::count("run_hold_overlaps_attack");
-        s.runW += (want ? dt : -dt) / (attack ? CLIP_YIELD_S : RUN_FADE_S);
-        if (s.runW <= 0.0f && !want)
+        if (attack && g.w > 0.0f)
+            diag::count(jog ? "jog_hold_overlaps_attack" : "run_hold_overlaps_attack");
+        g.w += (want ? dt : -dt) / (attack ? CLIP_YIELD_S : RUN_FADE_S);
+        if (g.w <= 0.0f && !want)
         {
-            s.runClip = -1;
-            s.runW = 0.0f;
+            g.clip = -1;
+            g.w = 0.0f;
             return;
         }
-        s.runW = std::min(1.0f, std::max(0.0f, s.runW));
-        Ogre::Animation* a = resolveClip(sk, s, s.runClip);
+        g.w = std::min(1.0f, std::max(0.0f, g.w));
+        Ogre::Animation* a = resolveClip(sk, s, g.clip);
         if (a == NULL || a->getLength() <= 0.0f)
             return;
-        if (!s.runCounted)
+        if (!g.counted)
         {
-            s.runCounted = true;
-            diag::count(CLIP_PLAYED[s.runClip]);
+            g.counted = true;
+            diag::count(CLIP_PLAYED[g.clip]);
         }
-        float env = s.runW * s.runW * (3.0f - 2.0f * s.runW);
+        float env = g.w * g.w * (3.0f - 2.0f * g.w);
+        // The two gaits as one cross-fade: the jog lies over the run at env_jog * (1 - gaitMix); the run under it
+        // takes env_run * gaitMix / (1 - that), so on screen the run is gaitMix of the hold and the jog the rest.
+        // At gaitMix 0 the run adds nothing: locked to jog legs its phase races, and a blade spun round as the
+        // jog faded off it.
+        if (jog)
+            env *= 1.0f - s.gaitMix;
+        else if (g_clipOn[arms::CLIP_JOG_TRAIL])
+        {
+            const float jw = s.jog.clip >= 0 ? s.jog.w * s.jog.w * (3.0f - 2.0f * s.jog.w) * (1.0f - s.gaitMix) : 0.0f;
+            env = jw < 0.999f ? std::min(1.0f, env * s.gaitMix / (1.0f - jw)) : 0.0f;
+        }
         const Rig& rig = s.rig;
         const Ogre::Animation::OldNodeTrackList& tl = a->_getOldNodeTrackList();
-        // the clip's time is the run track's time (17 frames at 30 fps over the track's 14 at 25);
+        // the clip's time is the gait track's time (the run: 17 frames at 30 fps over the track's 14 at 25);
         // legs that are not in that track: the phase runs on at the track's own pace
         float phase = 0.0f, baseLen = a->getLength();
         bool locked = false;
+        const float phaseBefore = g.phase;
         // a lock already held is kept down to RUN_UNLOCK_MIN, so a turn or the start of a run near the
         // threshold does not flip it every frame
-        const float minMatch = s.runPhaseCounted && s.runLocked ? RUN_UNLOCK_MIN : RUN_MATCH_MIN;
-        try { locked = legPhase(sk, s, minMatch, phase, baseLen); }
+        const float minMatch = g.phaseCounted && g.locked ? RUN_UNLOCK_MIN : RUN_MATCH_MIN;
+        try { locked = legPhase(sk, s, g, jog ? JOG_BASE_TRACK : RUN_BASE_TRACK, minMatch, phase, baseLen); }
         catch (...) { locked = false; }
         if (locked)
         {
             // a small difference to the legs is taken as it is; a big one (back from free running) eases in
-            float diff = phase - s.runPhase;
+            float diff = phase - g.phase;
             diff -= std::floor(diff + 0.5f);                    // the shorter way round, -0.5..0.5
-            if (!s.runPhaseCounted || std::fabs(diff) <= RUN_PHASE_SNAP)
-                s.runPhase = phase;
+            if (!g.phaseCounted || std::fabs(diff) <= RUN_PHASE_SNAP)
+                g.phase = phase;
             else
             {
-                s.runPhase += dt / baseLen + diff * std::min(1.0f, dt / RUN_PHASE_EASE_S);
-                s.runPhase -= std::floor(s.runPhase);
+                g.phase += dt / baseLen + diff * std::min(1.0f, dt / RUN_PHASE_EASE_S);
+                g.phase -= std::floor(g.phase);
             }
         }
         else
         {
-            s.runPhase += dt / baseLen;
-            s.runPhase -= std::floor(s.runPhase);
+            g.phase += dt / baseLen;
+            g.phase -= std::floor(g.phase);
         }
-        if (!s.runPhaseCounted || locked != s.runLocked)
         {
-            if (s.runPhaseCounted)
-                diag::count("run_hold_lock_flips");
-            s.runPhaseCounted = true;
-            s.runLocked = locked;
-            diag::count(locked ? "run_hold_phase_locked" : "run_hold_phase_free");
+            // the phase's move this frame beyond its own pace, the shorter way round (-0.5..0.5 of a stride pair)
+            float step = g.phase - phaseBefore - dt / baseLen;
+            g.phaseStep = step - std::floor(step + 0.5f);
         }
-        // A full-body stance takes over from the trail while the legs are the vanilla run's (locked) and gives
-        // way to it when they are not (another mod's run, a blend into a walk), over RUN_STANCE_FADE_S.
-        if (s.runStance >= 0)
+        if (!g.phaseCounted || locked != g.locked)
         {
-            s.runFullW += (locked ? dt : -dt) / RUN_STANCE_FADE_S;
-            s.runFullW = std::min(1.0f, std::max(0.0f, s.runFullW));
-            if (!s.runStanceCounted || locked != s.runStanceOn)
+            if (g.phaseCounted)
+                diag::count(jog ? "jog_hold_lock_flips" : "run_hold_lock_flips");
+            g.phaseCounted = true;
+            g.locked = locked;
+            diag::count(jog ? (locked ? "jog_hold_phase_locked" : "jog_hold_phase_free") : (locked ? "run_hold_phase_locked" : "run_hold_phase_free"));
+        }
+        // A stance takes over from the trail while the legs are the vanilla run's (locked: its arms are in step
+        // with them) and gives way to it when they are not (another mod's run, a blend into a walk), over
+        // RUN_STANCE_FADE_S. Only its upper body: the legs are always the game's.
+        if (g.stance >= 0)
+        {
+            g.fullW += (locked ? dt : -dt) / RUN_STANCE_FADE_S;
+            g.fullW = std::min(1.0f, std::max(0.0f, g.fullW));
+            if (!g.stanceCounted || locked != g.stanceOn)
             {
-                diag::count(locked ? "run_stance_on" : "run_stance_gives_way");
-                s.runStanceOn = locked;
-                s.runStanceCounted = true;
+                diag::count(jog ? (locked ? "jog_stance_on" : "jog_stance_gives_way") : (locked ? "run_stance_on" : "run_stance_gives_way"));
+                g.stanceOn = locked;
+                g.stanceCounted = true;
             }
         }
         // Legs that are not in the authored run: the torso's swing would fight them, so it takes only a share
         // (the setting nitoryu run hold free weight, [Animations] run_hold_free_weight; its range is 0-1).
         const float torsoEnv = locked ? env : env * cfg::f(cfg::RUN_HOLD_FREE_WEIGHT);
-        Ogre::TimeIndex ti(std::min(s.runPhase * baseLen, a->getLength() - 0.001f));
+        Ogre::TimeIndex ti(std::min(g.phase * baseLen, a->getLength() - 0.001f));
         Ogre::TransformKeyFrame kf(NULL, 0.0f);
         for (Ogre::Animation::OldNodeTrackList::const_iterator it = tl.begin(); it != tl.end(); ++it)
         {
@@ -1486,43 +1939,61 @@ namespace
             if (h >= rig.n || !rig.clipBone[h] || it->second == NULL)
                 continue;
             it->second->getInterpolatedKeyFrame(ti, &kf);
-            s.tgt[h] = layerSlerp(s, LY_RUN, h, rig.torso[h] ? torsoEnv : env, s.tgt[h], rig.bindQ[h] * kf.getRotation());
+            s.tgt[h] = layerSlerp(s, jog ? LY_JOG : LY_RUN, h, rig.torso[h] ? torsoEnv : env, s.tgt[h], rig.bindQ[h] * kf.getRotation());
             if (h == rig.prop1 || h == rig.prop2)
             {
-                Ogre::Vector3 p = rig.bindP[h] + kf.getTranslate() * s.clipScale[s.runClip];
+                Ogre::Vector3 p = rig.bindP[h] + kf.getTranslate() * s.clipScale[g.clip];
                 s.tgtP[h] = s.tgtP[h] + (p - s.tgtP[h]) * env;
             }
         }
-        // The stance over the trail, the whole body (pelvis, legs, the root's turn and height: its own lean and
-        // stride, authored on run lower's phase, so the feet keep the game's ground speed).
-        const float fw = env * s.runFullW * s.runFullW * (3.0f - 2.0f * s.runFullW);
-        Ogre::Animation* st = s.runStance >= 0 && fw > 0.0f ? resolveClip(sk, s, s.runStance) : NULL;
+        // The stance over the trail, the upper body only (spine, neck, head, arms, blade mounts). The root, the
+        // pelvis and the legs stay the game's run: fading the stance's own legs onto the game's walk at every
+        // run <-> walk flip of `running` twisted them (knowledge run-switch-twists-and-side-block-analysis).
+        // The stance's lean lived in its root and pelvis, so the spine takes it over: Spine is turned so the chest
+        // sits in the model as the stance's own root and pelvis put it, over the game's root and pelvis.
+        const float fw = env * g.fullW * g.fullW * (3.0f - 2.0f * g.fullW);
+        Ogre::Animation* st = g.stance >= 0 && fw > 0.0f ? resolveClip(sk, s, g.stance) : NULL;
         if (st == NULL || st->getLength() <= 0.0f)
             return;
-        if (!s.runStanceCounted2)
+        if (!g.stanceCounted2)
         {
-            s.runStanceCounted2 = true;
-            diag::count(CLIP_PLAYED[s.runStance]);
+            g.stanceCounted2 = true;
+            diag::count(CLIP_PLAYED[g.stance]);
         }
-        Ogre::TimeIndex ts(std::min(s.runPhase * st->getLength(), st->getLength() - 0.001f));
+        Ogre::TimeIndex ts(std::min(g.phase * st->getLength(), st->getLength() - 0.001f));
         const Ogre::Animation::OldNodeTrackList& sl = st->_getOldNodeTrackList();
+        // the lean carried to the spine: inv(game root * game pelvis) * (stance root * stance pelvis)
+        const int sp0 = rig.spine[0];
+        const int pel = sp0 >= 0 ? rig.parent[sp0] : -1;
+        Ogre::Quaternion lean = Ogre::Quaternion::IDENTITY;
+        if (rig.root >= 0 && pel >= 0 && rig.parent[pel] == rig.root)
+        {
+            Ogre::Animation::OldNodeTrackList::const_iterator r = sl.find((unsigned short)rig.root);
+            Ogre::Animation::OldNodeTrackList::const_iterator p = sl.find((unsigned short)pel);
+            if (r != sl.end() && p != sl.end() && r->second != NULL && p->second != NULL)
+            {
+                r->second->getInterpolatedKeyFrame(ts, &kf);
+                Ogre::Quaternion sRoot = rig.bindQ[rig.root] * kf.getRotation();
+                p->second->getInterpolatedKeyFrame(ts, &kf);
+                Ogre::Quaternion sPel = rig.bindQ[pel] * kf.getRotation();
+                lean = (s.tgt[rig.root] * s.tgt[pel]).Inverse() * (sRoot * sPel);
+                lean.normalise();
+            }
+        }
         for (Ogre::Animation::OldNodeTrackList::const_iterator it = sl.begin(); it != sl.end(); ++it)
         {
             int h = (int)it->first;
-            if (h >= rig.n || !(rig.clipBone[h] || rig.legBone[h]) || it->second == NULL)
+            if (h >= rig.n || !rig.clipBone[h] || it->second == NULL)
                 continue;
             it->second->getInterpolatedKeyFrame(ts, &kf);
-            s.tgt[h] = layerSlerp(s, LY_RUN_STANCE, h, fw, s.tgt[h], rig.bindQ[h] * kf.getRotation());
+            Ogre::Quaternion q = rig.bindQ[h] * kf.getRotation();
+            if (h == sp0)
+                q = lean * q;
+            s.tgt[h] = layerSlerp(s, jog ? LY_JOG_STANCE : LY_RUN_STANCE, h, fw, s.tgt[h], q);
             if (h == rig.prop1 || h == rig.prop2)
             {
-                Ogre::Vector3 p = rig.bindP[h] + kf.getTranslate() * s.clipScale[s.runStance];
+                Ogre::Vector3 p = rig.bindP[h] + kf.getTranslate() * s.clipScale[g.stance];
                 s.tgtP[h] = s.tgtP[h] + (p - s.tgtP[h]) * fw;
-            }
-            else if (h == rig.root)
-            {
-                float y = rig.bindP[h].y + kf.getTranslate().y * s.clipScale[s.runStance];     // model up (Ogre Y)
-                s.tgtP[h].y += (y - s.tgtP[h].y) * fw;
-                s.rootDriven = true;
             }
         }
     }
@@ -1562,6 +2033,7 @@ namespace
                 s.rootDriven = true;
             }
         }
+        carryLean(s, tl, ti, w, k, "stance");
     }
 
     // The one stance of the fighter's rank (a rank has one stance and never cycles); rank 0 keeps the
@@ -1750,6 +2222,7 @@ namespace
         // the game's root of the last frame: its own motion (a stagger, a knock-back) is not a jump of ours
         const bool rootOk = rig.root >= 0 && rig.root < rig.n;
         const Ogre::Vector3 srcRootBefore = rootOk ? s.srcP[rig.root] : Ogre::Vector3::ZERO;
+        s.srcPrev = s.src;
         readSource(sk, s);
         Mode mode = s.mode;
         if (mode == SWAP && !g_swap)
@@ -1797,8 +2270,10 @@ namespace
         computeTarget(s, mode, s.inCombat);
         s.rootDriven = false;
         bool clipPlays = ((mode == TWIN || mode == SWAP) && applyAttackClip(sk, s)) || applyClip(sk, s, mode);
-        applyRunClip(sk, s, mode, clipPlays);
-        applyStanceClip(sk, s, mode, clipPlays || s.runClip >= 0);
+        updateGait(s);
+        applyGait(sk, s, s.run, false, mode, clipPlays);
+        applyGait(sk, s, s.jog, true, mode, clipPlays);
+        applyStanceClip(sk, s, mode, clipPlays || s.run.clip >= 0 || s.jog.clip >= 0);
         if (!clipPlays && s.parryStart >= 0.0 && g_parryPose > 0.0f && mode != SWAP && mode != TWIN && mode != LEFTY
             && s.reacting != arms::REACT_DOWN)
         {
@@ -1817,6 +2292,9 @@ namespace
         // switching): they name the change behind a visible jerk.
         float jumpDeg = 0.0f;
         int jumpBone = -1;
+        // probe P29: the game's own pose (what animation mods play) per bone, its fastest turn this frame
+        float gameDeg = 0.0f, gameOutDeg = 0.0f;
+        int gameBone = -1;
         const Ogre::Vector3 rootBefore = rootOk ? s.outP[rig.root] : Ogre::Vector3::ZERO;
         for (int i = 0; i < rig.n; ++i)
         {
@@ -1828,12 +2306,21 @@ namespace
                 diag::count("blend_kept_way");
             if (s.started && (rig.clipBone[i] || rig.legBone[i]))
             {
-                float d = std::fabs(before.Dot(s.out[i]));
-                float deg = d >= 1.0f ? 0.0f : 2.0f * std::acos(d) * 57.2958f;
+                float deg = turnDeg(before, s.out[i]);
                 if (deg > jumpDeg)
                 {
                     jumpDeg = deg;
                     jumpBone = i;
+                }
+            }
+            if (s.started)
+            {
+                float g = turnDeg(s.srcPrev[i], s.src[i]);
+                if (g > gameDeg)
+                {
+                    gameDeg = g;
+                    gameBone = i;
+                    gameOutDeg = turnDeg(before, s.out[i]);     // what we showed of it
                 }
             }
             b->setOrientation(s.out[i]);
@@ -1879,18 +2366,60 @@ namespace
             }
             if (srcPerS > POSE_JUMP_ROOT_S)
                 diag::count("root_moved_by_game");
-            if ((s.appliedAttack < 0 || s.blendT < 1.0f) && (degPerS > POSE_JUMP_DEG_S || rootPerS > POSE_JUMP_ROOT_S))
+            // What turned the bone: the game's pose under us (src_deg), our target (tgt_deg), the last layer that
+            // wrote it (its weight, the turns of the pose under it and of the clip, the far way round). Our share
+            // is what the output turned beyond both the game's pose and the clip's own keys.
+            const LayerTrace* tr = jumpBone < (int)s.trace.size() && s.trace[jumpBone].frame == s.frameNo ? &s.trace[jumpBone] : NULL;
+            const float srcDeg = turnDeg(s.srcPrev[jumpBone], s.src[jumpBone]);
+            const float tgtDeg = turnDeg(s.tgtPrev[jumpBone], s.tgt[jumpBone]);
+            const float ownDeg = std::max(srcDeg, tr != NULL ? std::max(tr->clipDeg, tr->underDeg) : 0.0f);
+            const float excess = jumpDeg - ownDeg;
+            const bool inAttack = s.appliedAttack >= 0 && s.blendT >= 1.0f;
+            const bool fighting = s.mode != MIRROR || s.foreign || s.appliedAttack >= 0;
+            const bool attackJump = inAttack && degPerS > POSE_JUMP_DEG_S && excess > ATTACK_JUMP_EXCESS_DEG;
+            if (attackJump || (!inAttack && (degPerS > POSE_JUMP_DEG_S || rootPerS > POSE_JUMP_ROOT_S)))
             {
-                diag::count(rootPerS > POSE_JUMP_ROOT_S ? "pose_jump_root" : "pose_jump");
-                if (InterlockedIncrement(&g_poseJumpLines) <= diag::budget(POSE_JUMP_DETAILS))
+                diag::count(rootPerS > POSE_JUMP_ROOT_S ? "pose_jump_root" : attackJump ? "pose_jump_attack"
+                            : fighting ? "pose_jump_fight" : "pose_jump");
+                if (excess > ATTACK_JUMP_EXCESS_DEG)
+                    diag::count("pose_jump_ours");      // beyond the game's pose and the clip's keys: our blend
+                volatile LONG* budgetOf = fighting ? &g_attackJumpLines : &g_poseJumpLines;
+                if (InterlockedIncrement(budgetOf) <= diag::budget(fighting ? ATTACK_JUMP_DETAILS : POSE_JUMP_DETAILS))
                     kit::Diag("pose_jump").kv("who", s.who != NULL ? std::string(s.who->displayName) : std::string("?"))
-                        .kv("bone", jumpBone).kv("deg", jumpDeg).kv("deg_s", degPerS).kv("root_s", rootPerS)
+                        .kv("bone", jumpBone).kv("bone_name", sk->getBone((unsigned short)jumpBone)->getName())
+                        .kv("deg", jumpDeg).kv("deg_s", degPerS).kv("src_deg", srcDeg).kv("tgt_deg", tgtDeg)
+                        .kv("excess", excess).kv("layer", tr != NULL ? (int)tr->layer : -1)
+                        .kv("layer_w", tr != NULL ? tr->w : -1.0f).kv("under_deg", tr != NULL ? tr->underDeg : -1.0f)
+                        .kv("clip_deg", tr != NULL ? tr->clipDeg : -1.0f).kv("far", tr != NULL && tr->farWay)
+                        .kv("progress", s.attackProgress).kv("foreign", s.foreign)
+                        .kv("root_s", rootPerS)
                         .kv("src_s", srcPerS).kv("root_driven", s.rootDriven).kv("root_carry", s.rootCarry.length())
                         .kv("dt_ms", dt * 1000.0f).kv("mode", (int)mode).kv("blend_t", s.blendT).kv("blend_s", s.blendDur)
                         .kv("attack", s.appliedAttack).kv("clip", s.clip).kv("stance", s.stCur).kv("stance_w", s.stW)
-                        .kv("run", s.runClip).kv("reacting", s.reacting).emit();
+                        .kv("run", s.run.clip).kv("reacting", s.reacting)
+                        .kv("running", s.running).kv("run_want", s.run.want).kv("run_w", s.run.w)
+                        .kv("run_stance", s.run.stance).kv("run_full_w", s.run.fullW).kv("run_locked", s.run.locked)
+                        .kv("run_match", s.run.match).kv("run_phase", s.run.phase).kv("run_phase_step", s.run.phaseStep)
+                        .kv("jog", s.jog.clip).kv("jog_w", s.jog.w).kv("jog_locked", s.jog.locked).kv("gait_mix", s.gaitMix)
+                        .kv("tech", s.tech).kv("anims", s.anims)
+                        .emit();
             }
         }
+        // The game's own pose turning round in one frame: an animation (often another mod's) played on this
+        // skeleton turns the bone, before anything of ours. Its track, its technique and our state at the time.
+        if (s.started && dt > 0.004f && gameBone >= 0 && gameDeg > GAME_SPIN_DEG && s.reacting == arms::REACT_NONE)
+        {
+            diag::count("game_spin");
+            if (InterlockedIncrement(&g_attackJumpLines) <= diag::budget(ATTACK_JUMP_DETAILS))
+                kit::Diag("game_spin").kv("who", s.who != NULL ? std::string(s.who->displayName) : std::string("?"))
+                    .kv("bone", gameBone).kv("bone_name", sk->getBone((unsigned short)gameBone)->getName())
+                    .kv("deg", gameDeg).kv("deg_s", gameDeg / dt).kv("dt_ms", dt * 1000.0f)
+                    .kv("out_deg", gameOutDeg)
+                    .kv("mode", (int)mode).kv("attack", s.appliedAttack).kv("progress", s.attackProgress)
+                    .kv("clip", s.clip).kv("run", s.run.clip).kv("stance", s.stCur).kv("foreign", s.foreign)
+                    .kv("in_combat", s.inCombat).kv("tech", s.tech).kv("anims", s.anims).emit();
+        }
+        s.tgtPrev = s.tgt;
         s.started = true;
         // A bad value in this State (a non-number, or the blade mount thrown far away) would hide the
         // second blade until the stance is toggled. Check what was written; reset the State if so.
@@ -1948,7 +2477,7 @@ namespace
         diag::HookCall hc(diag::HK_UPDATE_TRANSFORMS);
         if (g_count > 0)
         {
-            EnterCriticalSection(&g_lock);
+            ScopedLock guard(g_lock);
             std::map<Ogre::Skeleton*, State>::iterator it = g_states.find(self);
             if (it != g_states.end())
             {
@@ -1965,7 +2494,7 @@ namespace
                 if ((int)g_states.size() > g_costPeak)
                     g_costPeak = (int)g_states.size();
             }
-            LeaveCriticalSection(&g_lock);
+            guard.leave();
         }
         updateTransforms_orig(self);
     }
@@ -1987,10 +2516,17 @@ namespace
         s.writtenP = s.tgtP = s.fromP = s.outP = s.guardP = s.srcP;
         for (int ly = 0; ly < LAYER_COUNT; ++ly)
         {
-            s.layerPrev[ly] = s.src;
+            s.layerUnder[ly] = s.layerClip[ly] = s.src;
             s.layerFrame[ly].assign(n, 0u);
         }
         s.frameNo = 1;              // layerFrame 0 = never written
+        s.srcPrev = s.tgtPrev = s.src;
+        {
+            LayerTrace none = { 0u, -1, false, 0.0f, -1.0f, -1.0f };
+            s.trace.assign(n, none);
+        }
+        s.anims[0] = 0;
+        s.tech[0] = 0;
         s.lastMs = -1.0;
         s.reacting = arms::REACT_NONE;
         s.appliedReacting = arms::REACT_NONE;
@@ -2008,6 +2544,14 @@ namespace
         s.clipSwap = false;
         s.blockKind = -1;
         s.blockHitStart = -1.0;
+        s.holdPhase = HOLD_NONE;
+        s.holdT = 0.0f;
+        s.holdDir = 1.0f;
+        s.holdLastMs = s.holdSince = -1.0;
+        s.blockZone = s.blockWantZone = -1;
+        s.lastAttackLogged = -1;
+        s.lastAttackLogMs = 0.0;
+        s.blockWantSince = 0.0;
         s.attackClip = -1;
         s.attackProgress = 0.0f;
         s.attackCounted = false;
@@ -2018,24 +2562,19 @@ namespace
         s.blendDur = g_blendSec;
         s.appliedAttack = -1;
         s.running = false;
+        s.speed = s.maxSpeed = 0.0f;
         s.foreign = false;
-        s.runClip = -1;
-        s.runStart = 0.0;
-        s.runW = 0.0f;
-        s.runBase = NULL;
-        s.runBaseTried = false;
-        s.runPhase = 0.0f;
-        s.runLocked = false;
-        s.runPhaseCounted = false;
-        s.runLast = 0.0;
-        s.runStance = -1;
-        s.runMix = -1;
-        s.runFullW = 0.0f;
-        s.runStanceOn = s.runStanceCounted = s.runStanceCounted2 = false;
-        s.runCounted = false;
+        s.run.reset();
+        s.jog.reset();
+        s.gaitMix = 0.0f;
+        s.gaitLast = 0.0;
+        s.gaitMoving = false;
+        s.runSeed = 0;
+        s.runSeedSet = false;
         s.moving = false;
         s.stCur = s.stPrev = -1;
         s.stStart = s.stPrevStart = s.stLast = 0.0;
+        s.leanLogAt = -1e9;
         s.rank = 0;
         s.stW = 0.0f;
         s.stX = 1.0f;
@@ -2122,9 +2661,9 @@ namespace
     // lock; the in-lock loadL3Files calls then find it done.
     void preloadL3Files()
     {
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         bool need = g_l3State[0] == 0 || g_l3State[1] == 0;
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
         if (!need)
             return;
         addL3Locations();
@@ -2148,7 +2687,7 @@ namespace
             {
                 err = "unknown exception";
             }
-            EnterCriticalSection(&g_lock);
+            guard.enter();
             if (g_l3State[sex] == 0)
             {
                 g_l3Skel[sex] = sk;
@@ -2156,7 +2695,7 @@ namespace
                 g_l3Error[sex] = err;
                 diag::count(state == 1 ? "l3_file_preloaded" : "l3_file_failed");
             }
-            LeaveCriticalSection(&g_lock);
+            guard.leave();
         }
     }
 
@@ -2177,6 +2716,49 @@ namespace
         s.clipMode = -1;
         s.clipYield = -1.0f;
         s.clipHit = false;
+        s.holdPhase = HOLD_NONE;            // a held clip is made held by its caller (startHeld)
+    }
+
+    // A held clip from its start (a block of the game's that our clip shows while it lasts). Under g_lock.
+    bool startHeld(State& s, int k, double startMs)
+    {
+        startClip(s, k, startMs);
+        if (s.clip != k)
+            return false;                   // another clip plays on
+        s.holdPhase = HOLD_ON;
+        s.holdT = 0.0f;
+        s.holdDir = 1.0f;
+        s.holdLastMs = -1.0;
+        s.holdSince = -1.0;
+        return true;
+    }
+
+    // The block's clip shown: held (the back guard, the side block), triggered (the front guards) or none (the game's).
+    // swap: a block already up turns to another side: the clip on screen blends into the new one, or fades out to the
+    // game's block when there is none. Under g_lock.
+    void showBlock(State& s, int bk, double nowMs, bool swap)
+    {
+        s.blockKind = bk;
+        if (swap && s.clip >= 0 && blockClip(s.clip))
+        {
+            if (bk < 0)
+            {
+                s.clipHit = true;           // fades out in CLIP_YIELD_S
+                return;
+            }
+            s.clip = -1;
+            s.holdPhase = HOLD_NONE;
+            s.clipSwap = true;              // from the screen, not a snap
+        }
+        if (bk >= 0 && g_hold[bk].end > 0)
+        {
+            bool on = startHeld(s, bk, nowMs);
+            diag::count(on ? "back_guard_hold_start" : "held_clip_refused");
+            if (!on)
+                s.blockKind = -1;
+        }
+        else if (bk >= 0)
+            startClip(s, bk, nowMs);
     }
 
     State* stateOf(Character* c)
@@ -2224,7 +2806,7 @@ namespace arms
     {
         if (c == NULL || sk == NULL || owner == 0)
             return false;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         bool ok = true;
         std::map<Character*, Ogre::Skeleton*>::iterator it = g_byChar.find(c);
         std::map<Ogre::Skeleton*, State>::iterator st = it != g_byChar.end() ? g_states.find(it->second) : g_states.end();
@@ -2238,7 +2820,7 @@ namespace arms
         if (!fresh)
         {
             st->second.owners |= owner;
-            LeaveCriticalSection(&g_lock);
+            guard.leave();
             return true;
         }
         bool had = st != g_states.end();
@@ -2248,12 +2830,20 @@ namespace arms
             g_states.erase(st);                 // the appearance was rebuilt (or the rig check failed)
             g_byChar.erase(it);
         }
-        std::map<Character*, Ogre::Skeleton*>::iterator bad = g_unsupported.find(c);
-        if (bad != g_unsupported.end() && bad->second == sk)
+        DWORD now = GetTickCount();
+        std::map<Character*, Unsupported>::iterator bad = g_unsupported.find(c);
+        if (bad != g_unsupported.end() && bad->second.sk == sk
+            && (bad->second.retryAt == 0 || (LONG)(now - bad->second.retryAt) < 0))
             ok = false;
         State s;
+        bool definite = false;
+        bool ran = ok;                      // buildRig read the rig this call (not a remembered failure)
         if (ok)
-            ok = buildRig(sk, s.rig);
+        {
+            ok = buildRig(sk, s.rig, definite);
+            if (!ok && !definite)
+                diag::count("arms_rig_unready");
+        }
         if (ok)
         {
             // A skeleton belongs to one character: a State still keyed at this address is a dead
@@ -2277,26 +2867,36 @@ namespace arms
             g_states[sk] = s;
             g_byChar[c] = sk;
             diag::count(had ? "arms_retracked" : "arms_tracked");
+            if (bad != g_unsupported.end())
+            {
+                if (bad->second.sk == sk)
+                    diag::count("arms_rig_retry_ok");
+                g_unsupported.erase(bad);
+            }
         }
         else
         {
             if (had)
                 diag::count("arms_untracked");
-            if (bad == g_unsupported.end() || bad->second != sk)
+            // a failure read just now: remembered for good, or until the retry time
+            if (ran)
             {
                 if (g_unsupported.size() > 256)
                     g_unsupported.clear();
-                g_unsupported[c] = sk;
+                Unsupported u;
+                u.sk = sk;
+                u.retryAt = definite ? 0 : ((now + RIG_RETRY_MS) | 1u);    // never 0: 0 means for good
+                g_unsupported[c] = u;
             }
         }
         g_count = (LONG)g_states.size();
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
         return ok;
     }
 
     void release(Character* c, unsigned owner)
     {
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         std::map<Character*, Ogre::Skeleton*>::iterator it = g_byChar.find(c);
         if (it != g_byChar.end())
         {
@@ -2315,17 +2915,17 @@ namespace arms
             }
         }
         g_count = (LONG)g_states.size();
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
     }
 
     void untrack(Character* c) { release(c, OWNER_ALL); }
 
     Ogre::Skeleton* skeletonOf(Character* c)
     {
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         std::map<Character*, Ogre::Skeleton*>::iterator it = g_byChar.find(c);
         Ogre::Skeleton* r = it != g_byChar.end() ? it->second : NULL;
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
         return r;
     }
 
@@ -2333,16 +2933,16 @@ namespace arms
 
     int unsupportedCount()
     {
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         int n = (int)g_unsupported.size();
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
         return n;
     }
 
     bool hasTrack(Character* c, const std::string& name, std::string* rigName)
     {
         bool r = true;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         std::map<Character*, Ogre::Skeleton*>::iterator it = g_byChar.find(c);
         std::map<Ogre::Skeleton*, State>::iterator st = it != g_byChar.end() ? g_states.find(it->second) : g_states.end();
         if (st != g_states.end() && st->second.tracks != NULL)
@@ -2351,7 +2951,7 @@ namespace arms
             if (!r && rigName != NULL)
                 *rigName = st->first->getName();
         }
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
         return r;
     }
 
@@ -2359,7 +2959,7 @@ namespace arms
     {
         if (g_count == 0 || c == NULL)
             return;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         std::map<Character*, Ogre::Skeleton*>::iterator it = g_byChar.find(c);
         if (it != g_byChar.end())
         {
@@ -2376,7 +2976,7 @@ namespace arms
                 st->second.inCombat = inCombat;
             }
         }
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
     }
 
     void initParry(unsigned durationMs, float strength)
@@ -2389,7 +2989,7 @@ namespace arms
     {
         if (g_count == 0 || c == NULL)
             return;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         std::map<Character*, Ogre::Skeleton*>::iterator it = g_byChar.find(c);
         if (it != g_byChar.end())
         {
@@ -2407,7 +3007,7 @@ namespace arms
                     startClip(s, pk, startMs);
             }
         }
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
     }
 
     const char* modeName(Mode m)
@@ -2427,11 +3027,11 @@ namespace arms
     {
         if (g_count == 0 || c == NULL)
             return;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         State* s = stateOf(c);
         if (s != NULL)
             s->reacting = level;
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
     }
     void setLimpSwing(bool on) { g_limpSwing = on; }
 
@@ -2441,7 +3041,7 @@ namespace arms
             return;
         if (k >= 0 && !clipOn((Clip)k))
             k = -1;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         State* s = stateOf(c);
         if (s != NULL)
         {
@@ -2452,14 +3052,14 @@ namespace arms
             s->attackClip = k;
             s->attackProgress = progress01;
         }
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
     }
 
     void setRunning(Character* c, bool running)
     {
         if (g_count == 0 || c == NULL)
             return;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         State* s = stateOf(c);
         if (s != NULL)
         {
@@ -2467,7 +3067,7 @@ namespace arms
                 loadL3Files();
             s->running = running;
         }
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
     }
 
     bool clipOn(Clip k) { return k >= 0 && k < CLIP_COUNT && g_clipOn[k]; }
@@ -2481,7 +3081,7 @@ namespace arms
         int k = in.attackClip;
         if (k >= 0 && !clipOn((Clip)k))
             k = -1;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         State* sp = stateOf(c);
         if (sp != NULL)
         {
@@ -2496,22 +3096,70 @@ namespace arms
                 diag::count(in.blockDir == CUT_DOWNWARD || in.blockDir == CUT_REAR_DOWNWARD ? "block_dir_down"
                             : in.blockDir == CUT_LEFT || in.blockDir == CUT_REAR_LEFT ? "block_dir_left"
                             : in.blockDir == CUT_RIGHT || in.blockDir == CUT_REAR_RIGHT ? "block_dir_right"
+                            : in.blockDir == BLOCK_DIR_DODGE ? "block_dir_dodge"
                             : in.blockDir < 0 ? "block_dir_unknown" : "block_dir_other");
-                int bk = blockClipFor(in.blockDir);
-                s.blockKind = bk;
-                if (bk >= 0)
-                    startClip(s, bk, in.nowMs);
+                int zone = blockZone(in);
+                if (zone == ZONE_REAR_HIGH || zone == ZONE_REAR_LOW)
+                    diag::count(zone == ZONE_REAR_HIGH ? "block_dir_rear_down" : "block_dir_rear_right");
+                int bk = blockClipOf(zone, in);
+                if ((zone == ZONE_REAR_HIGH || zone == ZONE_REAR_LOW || zone == ZONE_SIDE_L || zone == ZONE_SIDE_R) && bk < 0)
+                    diag::count(zone <= ZONE_REAR_LOW ? "block_game_rear" : "block_game_outside_cone");
+                s.blockZone = zone;
+                s.blockWantZone = -1;
+                showBlock(s, bk, in.nowMs, false);
+            }
+            // The game keeps one block over several blows and turns its technique to each: a blow from another
+            // side while the block lasts gets that side's clip once the new side has held BLOCK_REPICK_MS. Within
+            // the front the guard stays as it started.
+            else if (in.mode == BLOCK && s.mode == BLOCK && in.blockDir >= 0 && in.blockDir != BLOCK_DIR_DODGE)
+            {
+                // Only the blow's own side counts here (from behind or not): the cone is read off the attack
+                // target, which in a crowd is not always the one who swings, so it is judged once, at the start.
+                int zone = rearKey(blockZone(in));
+                if (zone == ZONE_FRONT && (s.blockZone == ZONE_SIDE_L || s.blockZone == ZONE_SIDE_R))
+                    zone = s.blockZone;     // a block that started outside the cone stays the game's in front
+                if (zone == s.blockZone)
+                    s.blockWantZone = -1;
+                else if (zone != s.blockWantZone)
+                {
+                    s.blockWantZone = zone;
+                    s.blockWantSince = in.nowMs;
+                }
+                else if (in.nowMs - s.blockWantSince >= BLOCK_REPICK_MS)
+                {
+                    diag::count("block_side_repick");
+                    if (InterlockedIncrement(&g_repickLines) <= diag::budget(REPICK_DETAILS))
+                        kit::Diag("block_side_repick").kv("who", s.who != NULL ? std::string(s.who->displayName) : std::string("?"))
+                            .kv("was", s.blockZone).kv("now", zone).kv("dir", in.blockDir).kv("face_deg", in.blockFaceDeg).emit();
+                    s.blockZone = zone;
+                    s.blockWantZone = -1;
+                    showBlock(s, blockClipOf(zone, in), in.nowMs, true);
+                }
             }
             s.mode = in.mode;
             s.inCombat = in.inCombat;
-            // setRunning
-            if (in.running && !s.running && g_clipOn[CLIP_RUN_TRAIL])
+            // setRunning; the jog hold (W34) wants the track file and the stance's pick as soon as the fighter jogs
+            const bool jogging = in.moving && !in.running && in.speed >= JOG_MIN_SPEED;
+            if ((in.running && !s.running && g_clipOn[CLIP_RUN_TRAIL]) || (jogging && g_clipOn[CLIP_JOG_TRAIL]))
                 loadL3Files();
+            if ((in.running || jogging) && !s.runSeedSet)
+            {
+                // the run stance's pick (runStanceFor): from the character's own hand, the same after a load
+                const hand& h = c->getHandle();
+                s.runSeed = runSeedOf(h.index, h.serial);
+                s.runSeedSet = true;
+                if (InterlockedIncrement(&g_runPickLines) <= 40)
+                    kit::Diag("run_stance_pick").kv("who", std::string(c->displayName)).kv("index", h.index)
+                        .kv("serial", h.serial).kv("stance", runStanceOf(s.runSeed, cfg::runStances()))
+                        .kv("ticked", cfg::stanceList(cfg::runStances())).emit();
+            }
             s.running = in.running;
             // the idle stances need the track file from the first combat frame
             if (in.inCombat && g_clipOn[CLIP_STANCE_DESHI])
                 loadL3Files();
             s.moving = in.moving;
+            s.speed = in.speed;
+            s.maxSpeed = in.maxSpeed;
             s.foreign = in.foreign;
             s.rank = in.rank;
             s.reacting = in.reacting;
@@ -2520,8 +3168,26 @@ namespace arms
                 loadL3Files();
             if (s.attackClip != k)
                 s.attackCounted = false;
+            // One line per attack of ours that starts, with who plays it (the counters sum every dual fighter).
+            // The same clip back within ATTACK_LINE_GAP_MS is the same attack, not a new one.
+            if (k >= 0 && s.attackClip != k && !(k == s.lastAttackLogged && in.nowMs - s.lastAttackLogMs < ATTACK_LINE_GAP_MS))
+            {
+                diag::count("our_attack_start");
+                if (InterlockedIncrement(&g_attackLines) <= diag::budget(ATTACK_LINE_DETAILS))
+                    kit::Diag("our_attack").kv("who", std::string(c->displayName)).kv("rank", in.rank)
+                        .kv("clip", moves::CLIPS[k].name).kv("tech", std::string(in.tech)).emit();
+            }
+            if (k >= 0)
+            {
+                s.lastAttackLogged = k;
+                s.lastAttackLogMs = in.nowMs;
+            }
             s.attackClip = k;
             s.attackProgress = in.attackProgress;
+            memcpy(s.anims, in.anims, sizeof(s.anims));
+            memcpy(s.tech, in.tech, sizeof(s.tech));
+            s.anims[sizeof(s.anims) - 1] = 0;
+            s.tech[sizeof(s.tech) - 1] = 0;
             // setParry
             if (in.parryStart >= 0.0 && s.parryStart != in.parryStart)
             {
@@ -2533,18 +3199,39 @@ namespace arms
                     diag::count("back_guard_second_blade");
                 else
                     pk = parryClip();
+                // a held guard of the main blade is up (the game's block from behind): it stays, the
+                // second blade's parry keeps the parry pose only (two clips do not share the body)
+                if (pk >= 0 && s.clip >= 0 && (s.holdPhase == HOLD_ON || s.holdPhase == HOLD_HIT))
+                {
+                    diag::count("parry_under_held_clip");
+                    pk = -1;
+                }
                 if (pk >= 0)
                     startClip(s, pk, in.parryStart);
             }
-            // A hit the main hand blocked (dual fighter) plays the dual block impact, left or right
-            // blade high at random; over the scissor block it replaces the X with a CLIP_SWAP_S fade.
-            // [Animations] dual_block=0 removes it.
+            // A hit the main hand blocked (dual fighter) plays the blocked hit of our guard that is up
+            // (angled, overhead, one-blade), or the back guard from behind.
             if (in.blockHitStart >= 0.0 && s.blockHitStart != in.blockHitStart)
             {
                 s.blockHitStart = in.blockHitStart;
+                // a held back guard up: its held hit from the end of the hold (and back into the hold after it)
+                int hh = s.clip >= 0 && s.clip == s.blockKind && s.holdPhase == HOLD_ON ? heldHitClip(s.clip) : -1;
                 // from behind: the main blade's back guard instead
-                int bk = in.blockHitBack ? backGuardClip(true, in.blockDir) : -1;
-                if (bk >= 0)
+                int bk = hh < 0 && in.blockHitBack ? backGuardClip(true, in.blockDir) : -1;
+                if (hh >= 0)
+                {
+                    s.clip = hh;
+                    s.clipCounted = false;
+                    s.clipYield = -1.0f;
+                    s.clipHit = false;
+                    s.holdPhase = HOLD_HIT;
+                    s.holdT = -1.0f;            // from the end of its hold
+                    s.clipSwap = true;
+                    diag::count("back_guard_held_hit");
+                }
+                else if (s.clip >= 0 && g_hold[s.clip].end > 0 && (s.clip == s.blockKind || s.holdPhase == HOLD_HIT))
+                    diag::count("held_clip_hit_kept");      // a held hit: it plays on
+                else if (bk >= 0)
                 {
                     diag::count("back_guard_main_blade");
                     startClip(s, bk, in.blockHitStart);
@@ -2558,34 +3245,48 @@ namespace arms
                     startClip(s, CLIP_MAIN_OVERHEAD_IMPACT, in.blockHitStart);
                 else if (s.blockKind == CLIP_MAIN_BLOCK && g_clipOn[CLIP_MAIN_IMPACT])
                     startClip(s, CLIP_MAIN_IMPACT, in.blockHitStart);
-                else if (g_clipOn[CLIP_DUAL_IMPACT_L])
-                    startClip(s, (rand() & 1) ? CLIP_DUAL_IMPACT_R : CLIP_DUAL_IMPACT_L, in.blockHitStart);
+                // no guard of ours up (the game's block: outside the front cone, from behind) or the scissor:
+                // no impact clip. The dual block impacts are not played any more: over the game's block they
+                // threw back a guard that was never shown.
+                else
+                    diag::count(s.blockKind < 0 ? "block_hit_game_block" : "block_hit_no_impact");
             }
         }
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
     }
 
     void playClip(Character* c, Clip k, double startMs)
     {
         if (g_count == 0 || c == NULL || !clipOn(k))
             return;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         State* s = stateOf(c);
         if (s != NULL)
             startClip(*s, k, startMs);
         else
             diag::count("l3_clip_untracked");
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
+    }
+
+    const char* blockClipName(Character* c)
+    {
+        if (g_count == 0 || c == NULL)
+            return "-";
+        ScopedLock guard(g_lock);
+        State* s = stateOf(c);
+        int k = s != NULL ? s->blockKind : -1;
+        guard.leave();
+        return k >= 0 && k < CLIP_COUNT ? moves::CLIPS[k].name : "-";
     }
 
     bool clipPlaying(Character* c, Clip k)
     {
         if (g_count == 0 || c == NULL)
             return false;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         State* s = stateOf(c);
         bool on = s != NULL && s->clip == (int)k;
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
         return on;
     }
 
@@ -2593,18 +3294,18 @@ namespace arms
     {
         if (g_count == 0 || c == NULL)
             return;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         State* s = stateOf(c);
         if (s != NULL && s->clip == (int)k)
             s->clipHit = true;              // applyClip fades it out in CLIP_YIELD_S
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
     }
 
     void clipHit(Character* c)
     {
         if (g_count == 0 || c == NULL)
             return;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         State* s = stateOf(c);
         // A flesh hit through a block: the block clip gives way to the game's own hit reaction.
         if (s != NULL && (s->mode == BLOCK || (s->clip >= 0 && blockClip(s->clip))) && s->blockKind >= 0)
@@ -2624,17 +3325,17 @@ namespace arms
         }
         else if (s != NULL && s->clip >= 0)
             s->clipHit = true;
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
     }
 
     void emitClipLog()
     {
         std::vector<ClipLog> lines;
         std::vector<std::string> retimed;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         lines.swap(g_clipLog);
         retimed.swap(g_retimeLog);
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
         for (size_t i = 0; i < retimed.size(); ++i)
             kit::log::line(std::string("base_track_retimed ") + retimed[i] + " (the clip drives the upper body only)");
         for (int sex = 0; sex < 2; ++sex)
@@ -2665,7 +3366,7 @@ namespace arms
 
     void takeCost(double& totalMs, double& maxMs, unsigned& calls, int& peak)
     {
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         double f = g_freq.QuadPart > 0 ? 1000.0 / (double)g_freq.QuadPart : 0.0;
         totalMs = g_costTicks * f;
         maxMs = g_costMaxTicks * f;
@@ -2674,7 +3375,7 @@ namespace arms
         g_costTicks = g_costMaxTicks = 0;
         g_costCalls = 0;
         g_costPeak = (int)g_states.size();
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
     }
 
     const char* clipText()

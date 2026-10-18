@@ -10,6 +10,7 @@
 #include <kenshi/Inventory.h>
 #include <kenshi/Gear.h>
 #include <kenshi/GameData.h>
+#include <kenshi/RaceData.h>
 #include <kenshi/util/hand.h>
 #include <kenshi/combat/CombatClass.h>
 #include <kenshi/combat/CombatTechniqueData.h>
@@ -30,6 +31,7 @@
 #include <string>
 #include <vector>
 
+#include "Lock.h"
 #include "Visual.h"
 #include "Feedback.h"
 #include "Arms.h"
@@ -56,10 +58,78 @@ namespace
     const char* SLOT_PROP = "nitoryu_offhand";
     const char* SLOT_HAND = "nitoryu_offhand_hand";
     const DWORD TICK_MS = 100;
+    // Probe P29 (body parts turning round during attacks with some animation mods): the game's animations on
+    // the body, so a pose_jump or game_spin line names whose track was playing.
+    const float PROBE_ANIM_MIN_W = 0.02f;   // lighter ones are fading out
+    const int PROBE_ANIM_LINES = 400;
+    volatile LONG g_probeAnimLines = 0;
+
+    // "name:weight:time01;" for the four heaviest animations on the body, "" when none.
+    void describeAnims(AnimationClassBase* a, char* dst, size_t size)
+    {
+        dst[0] = 0;
+        if (a == NULL)
+            return;
+        AnimationClassBase::SingleAnimation* top[4] = { NULL, NULL, NULL, NULL };
+        for (uint32_t i = 0; i < a->layer.size(); ++i)
+        {
+            AnimationClassBase::AnimationLayer* l = a->layer[i];
+            if (l == NULL)
+                continue;
+            for (uint32_t k = 0; k < l->addList.size(); ++k)
+            {
+                AnimationClassBase::SingleAnimation* s = l->addList[k];
+                if (s == NULL || !(s->weight >= PROBE_ANIM_MIN_W))
+                    continue;
+                for (int j = 0; j < 4; ++j)
+                    if (top[j] == NULL || s->weight > top[j]->weight)
+                    {
+                        for (int m = 3; m > j; --m)
+                            top[m] = top[m - 1];
+                        top[j] = s;
+                        break;
+                    }
+            }
+        }
+        size_t used = 0;
+        for (int j = 0; j < 4 && top[j] != NULL && used + 1 < size; ++j)
+        {
+            int w = _snprintf_s(dst + used, size - used, _TRUNCATE, "%s:%.2f:%.2f;", top[j]->animName.c_str(),
+                                top[j]->weight, top[j]->currentFrameTime01);
+            if (w < 0)
+                break;
+            used += (size_t)w;
+        }
+    }
+
+    // The strongest combat (or block) animation on the body, NULL: none.
+    AnimationClassBase::SingleAnimation* strongestCombatAnim(AnimationClassBase* a)
+    {
+        AnimationClassBase::SingleAnimation* best = NULL;
+        if (a == NULL)
+            return NULL;
+        for (uint32_t i = 0; i < a->layer.size(); ++i)
+        {
+            AnimationClassBase::AnimationLayer* l = a->layer[i];
+            if (l == NULL)
+                continue;
+            for (uint32_t k = 0; k < l->addList.size(); ++k)
+            {
+                AnimationClassBase::SingleAnimation* s = l->addList[k];
+                if (s == NULL || !(s->weight >= PROBE_ANIM_MIN_W) || (!s->isACombatAnimation() && !s->isABlockAnimation()))
+                    continue;
+                if (best == NULL || s->weight > best->weight)
+                    best = s;
+            }
+        }
+        return best;
+    }
+
     // setWeapon runs twice per draw, alternating the pair members: act only once the draws have settled.
     const DWORD SETTLE_MS = 300;
     const DWORD CHECK_HANDS_MS = 1000;  // log which member ended in the hands
     const DWORD VERIFY_MS = 1000;
+    const DWORD REPOSE_MS = 2000;       // on the hand slot, how often the pose engine is tried again
     // The game re-hangs weapons when its own draw ends (~0.7-1 s): attach fresh once more after that.
     const DWORD REFRESH_LATE_MS = 1200;       // how often the left blade's slot is checked
     const DWORD RESTORE_WATCH_MS = 2000; // after a sheathe, keep fixing the back
@@ -111,6 +181,7 @@ namespace
         DWORD checkHandsAt;         // log the weapon in the hands at this time (0 = done)
         DWORD restoreUntil;         // after a detach, re-check the back until this time
         DWORD verifyAt;                 // next check that our slot shows the blade
+        DWORD reposeAt;                 // on the hand slot: next try of the pose engine
         bool verifiedOk;                // the check has seen our slot right (it can read it)
         bool refresh;                   // a draw happened while attached: re-attach fresh
         DWORD refreshLateAt;            // a second fresh attach after the game's draw ends
@@ -122,6 +193,9 @@ namespace
         int dashStall;                  // frames without progress
         bool dashDone;                  // finished; not restarted until the attack ends
         int dashClip;                   // the tailed clip (CLIP_DASH, ...), -1: none
+        // probe P29: the strongest combat animation last frame and its time, for the anim_start lines
+        const void* probeAnim;
+        float probeT;
         // the dual sheathe
         bool offHip;                    // the off blade was drawn from the hip (stance::Info::offFromHip while dual)
         bool sheathe;                   // a sheathe hold is on: the clip plays, the left blade is still in the hand
@@ -142,6 +216,15 @@ namespace
         double foughtAt;
         hand foe;
         foreign::Watch fg;              // another plugin drives this fighter (Foreign.h)
+        // probe (P28, the side block): blocking last frame; the defender's block direction at the block's start
+        bool blocking;
+        int blockStartDefDir;
+        bool blockDirChangeSeen;
+        // probe (P28, the guard off the attacker): the attacker, the fighter's yaw and the clock at the block's start
+        hand blockFoe;
+        float blockStartYaw;
+        float blockStartFace;
+        double blockStartMs;
     };
 
     CRITICAL_SECTION g_lock;
@@ -149,12 +232,12 @@ namespace
 
     void setReady(Character* c, bool on)
     {
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         if (on)
             g_ready.insert(c);
         else
             g_ready.erase(c);
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
     }
     std::vector<hand> g_pending;            // noted by combat hooks
     std::vector<hand> g_pendingSheathe;     // sheathes, kept only for tracked characters
@@ -162,6 +245,146 @@ namespace
     DWORD g_lastTick = 0;
 
     std::string nameOf(RootObjectBase* o) { return o != NULL ? o->displayName : std::string("<null>"); }
+
+    // Probe (P28, the side block always on the right): its lines have their own budget.
+    volatile LONG g_blockSideLines = 0;
+    const int BLOCK_SIDE_DETAILS = 1500;
+
+    // The defender's technique's direction (its first impact point, as Arms reads it), -1: none.
+    int blockDefDir(CombatClass* cc)
+    {
+        CombatTechniqueData* t = cc->currentTechnique;
+        return t != NULL && t->numImpactPoints() > 0 && t->impactPoint(0) != NULL ? (int)t->impactPoint(0)->direction : -1;
+    }
+
+    // The blow this fighter blocks, as the game feeds chooseBlock and compares at impact: the attack target's
+    // impact point at its current combo section, turned into this fighter's frame (front, or rear 7 / 9).
+    // -1: no attacker or no swing. Main loop.
+    int blowDir(Character* c, CombatClass* cc)
+    {
+        Character* foe = cc->_getAttackTarget().getCharacter();
+        CombatClass* fc = foe != NULL && foe != c ? foe->getCombatClass() : NULL;
+        CombatTechniqueData* ft = fc != NULL ? fc->currentTechnique : NULL;
+        int n = ft != NULL && !ft->isBlock ? ft->numImpactPoints() : 0;
+        if (n <= 0)
+            return -1;
+        int idx = fc->currentComboSection;
+        if (idx > n - 1)
+            idx = n - 1;
+        if (idx < 0)
+            idx = 0;
+        CombatTechniqueData::ImpactPoint* ip = ft->impactPoint(idx);
+        if (ip == NULL || (int)ip->direction <= 0)
+            return -1;
+        return (int)c->convertCutDirection(ip->direction, foe);
+    }
+
+    // A block's start: the defender's technique against the blow the game feeds chooseBlock
+    // (CombatClass::initialiseBlock: the attacker's impact point at its current combo section, turned into
+    // the defender's frame by Character::convertCutDirection). `used` is fin.blockDir. Returns the defender's
+    // direction. Main loop.
+    int logBlockSide(Character* c, CombatClass* cc, int used, const char* clip)
+    {
+        CombatTechniqueData* bt = cc->currentTechnique;
+        int def = blockDefDir(cc);
+        Character* foe = cc->_getAttackTarget().getCharacter();
+        CombatClass* fc = foe != NULL ? foe->getCombatClass() : NULL;
+        CombatTechniqueData* ft = fc != NULL ? fc->currentTechnique : NULL;
+        int n = ft != NULL ? ft->numImpactPoints() : 0;
+        int idx = fc != NULL ? fc->currentComboSection : 0;
+        if (idx > n - 1)
+            idx = n - 1;
+        if (idx < 0)
+            idx = 0;
+        int blow = n > 0 && ft->impactPoint(idx) != NULL ? (int)ft->impactPoint(idx)->direction : -1;
+        int blow0 = n > 0 && ft->impactPoint(0) != NULL ? (int)ft->impactPoint(0)->direction : -1;
+        int conv = blow >= 0 && foe != NULL ? (int)c->convertCutDirection((CutDirection)blow, foe) : -1;
+        int from = foe != NULL ? (int)c->getAttackOriginationDirection(foe) : -1;
+        // how far the attacker stands off this fighter's facing (model +Z, Defense's guard_axis), signed: + to the left
+        float faceDeg = 999.0f;
+        if (foe != NULL)
+        {
+            Ogre::Vector3 fwd = c->getOrientation() * Ogre::Vector3::UNIT_Z, to = foe->getPosition() - c->getPosition();
+            fwd.y = 0.0f;
+            to.y = 0.0f;
+            if (fwd.normalise() > 0.001f && to.normalise() > 0.001f)
+            {
+                faceDeg = Ogre::Math::ATan2(fwd.z * to.x - fwd.x * to.z, fwd.dotProduct(to)).valueDegrees();
+                float a = std::fabs(faceDeg);
+                diag::count(a < 30.0f ? "block_face_under_30" : a < 60.0f ? "block_face_30_60" : a < 90.0f ? "block_face_60_90"
+                            : "block_face_over_90");
+            }
+        }
+        // the attacker's whole geometry: distance and height off this fighter (a giant swings from above), its own
+        // facing off us, its swing's progress, race and whether an animal
+        float dist = -1.0f, dy = 0.0f, foeFaceDeg = 999.0f, foeProg = -1.0f;
+        std::string foeRace("-");
+        bool foeAnimal = false;
+        if (foe != NULL)
+        {
+            Ogre::Vector3 d = foe->getPosition() - c->getPosition();
+            dy = d.y;
+            d.y = 0.0f;
+            dist = d.length();
+            Ogre::Vector3 ff = foe->getOrientation() * Ogre::Vector3::UNIT_Z, back = -d;
+            ff.y = 0.0f;
+            if (ff.normalise() > 0.001f && back.normalise() > 0.001f)
+                foeFaceDeg = Ogre::Math::ATan2(ff.z * back.x - ff.x * back.z, ff.dotProduct(back)).valueDegrees();
+            if (ft != NULL && fc->animation != NULL)
+                foeProg = fc->animation->getAnimationProgress(ft);
+            RaceData* race = foe->getRace();
+            if (race != NULL && race->data != NULL)
+                foeRace = race->data->name;
+            foeAnimal = foe->isAnimal() != NULL;
+        }
+        bool sideBlow = conv == CUT_LEFT || conv == CUT_RIGHT || conv == CUT_REAR_LEFT || conv == CUT_REAR_RIGHT;
+        diag::count(def < 0 ? "block_side_def_none" : (def == conv ? "block_side_def_matches_blow" : "block_side_def_differs"));
+        if (bt != NULL && !bt->isBlock)
+            diag::count(bt->isDodge ? "block_side_def_dodge" : "block_side_def_not_block");
+        if (from == REAR)
+            diag::count("block_side_blow_rear");
+        if (sideBlow)
+            diag::count(used == conv ? "block_side_used_matches_side_blow" : "block_side_used_differs_side_blow");
+        if (InterlockedIncrement(&g_blockSideLines) <= diag::budget(BLOCK_SIDE_DETAILS))
+            kit::Diag("block_side").kv("who", nameOf(c)).kv("state", (int)cc->combatState)
+                .kv("def", bt != NULL ? bt->animation : std::string("-")).kv("def_dir", def)
+                .kv("def_block", bt != NULL && bt->isBlock).kv("def_dodge", bt != NULL && bt->isDodge)
+                .kv("foe", nameOf(foe)).kv("foe_tech", ft != NULL ? ft->animation : std::string("-"))
+                .kv("foe_section", idx).kv("blow", blow).kv("blow0", blow0).kv("conv", conv).kv("from", from)
+                .kv("used", used).kv("clip", clip).kv("face_deg", faceDeg).kv("dist", dist).kv("dy", dy)
+                .kv("foe_face_deg", foeFaceDeg).kv("foe_prog", foeProg).kv("foe_race", foeRace).kv("foe_animal", foeAnimal)
+                .emit();
+        return def;
+    }
+
+    // The fighter's facing (model +Z) on the ground plane, degrees about up.
+    float yawDeg(Character* c)
+    {
+        Ogre::Vector3 f = c->getOrientation() * Ogre::Vector3::UNIT_Z;
+        return Ogre::Math::ATan2(f.x, f.z).valueDegrees();
+    }
+
+    // How far `foe` stands off the fighter's facing, signed (+ to the left, as logBlockSide); 999: unknown.
+    float faceOffDeg(Character* c, Character* foe)
+    {
+        if (foe == NULL)
+            return 999.0f;
+        Ogre::Vector3 fwd = c->getOrientation() * Ogre::Vector3::UNIT_Z, to = foe->getPosition() - c->getPosition();
+        fwd.y = 0.0f;
+        to.y = 0.0f;
+        if (fwd.normalise() <= 0.001f || to.normalise() <= 0.001f)
+            return 999.0f;
+        return Ogre::Math::ATan2(fwd.z * to.x - fwd.x * to.z, fwd.dotProduct(to)).valueDegrees();
+    }
+
+    float wrapDeg(float a)
+    {
+        while (a > 180.0f)
+            a -= 360.0f;
+        while (a < -180.0f)
+            a += 360.0f;
+        return a;
+    }
 
     // Time comparisons that survive the GetTickCount wrap.
     bool reached(DWORD now, DWORD at) { return (LONG)(now - at) >= 0; }
@@ -1230,6 +1453,24 @@ namespace
             detach(c, app, e, "visual_detached_rig_changed");
             return;
         }
+        // The hand slot after a pose engine that did not take (a rig read while the appearance was being
+        // rebuilt): try the rig again now and then, and when it takes, attach the blade on Prop1 again. A
+        // rig that cannot be mirrored is remembered in Arms and fails at once here.
+        if (e.slot == SLOT_HAND && g_pose && reached(now, e.reposeAt) && stance::rigOf(c) != stance::RIG_FIXED_GRIP)
+        {
+            e.reposeAt = now + REPOSE_MS;
+            Ogre::Skeleton* sk = app->getSkeleton();
+            if (sk != NULL && arms::track(c, sk, arms::OWNER_DUAL))
+            {
+                diag::count("visual_reposed");
+                app->detachItem(std::string(e.slot));
+                Weapon* off = e.off;
+                e.off = NULL;
+                setReady(c, false);
+                attach(c, app, s.main, off, e);     // releases the pose itself when it fails
+                return;
+            }
+        }
         fixSheaths(c, app, s.main, e.off, e);
         if (e.checkHandsAt != 0 && reached(now, e.checkHandsAt))
         {
@@ -1362,8 +1603,6 @@ namespace
                 diag::count("arms_released_dead");
                 continue;
             }
-            // Dual Wielding also grows from weapon XP that another plugin gave (throttled inside)
-            ambidex::watchWeaponXp(c);
             // A rebuilt appearance has a new skeleton; pose that one from this frame (a no-op when it
             // is the tracked one), or fall back to the hand slot.
             if (it->second.slot == SLOT_PROP)
@@ -1381,6 +1620,7 @@ namespace
             combat::enforceSpeed(c);        // the dual speed stays in the stored field
             ambidex::noteRank(c);           // the rank-up moment
             CombatClass* cc = c->getCombatClass();
+            combat::notePaceFrame(c, cc);
             arms::Mode m = arms::MIRROR;
             if (cc != NULL && cc->combatState == CHOP_WEAPON && cc->currentTechnique != NULL)
             {
@@ -1521,21 +1761,31 @@ namespace
                     ent.foe = foe;
                 }
             }
-            // Which way the blow comes while blocking: the block technique's impact direction, else the
-            // attacker's swing (picks the overhead / angled / scissor guard).
+            // Which way the blow comes while blocking (picks the overhead / angled / scissor guard): the
+            // attacker's blow as the game itself reads it (blowDir). The defender's own block technique says it
+            // only on a won roll (a lost one plays another direction on purpose), so it is the fallback when
+            // there is no blow to read. A dodge (the game's or KEP's) gets no block clip.
             fin.blockDir = -1;
+            fin.blockFaceDeg = 999.0f;
             if (m == arms::BLOCK && cc != NULL)
             {
+                fin.blockFaceDeg = faceOffDeg(c, cc->_getAttackTarget().getCharacter());
                 CombatTechniqueData* bt = cc->currentTechnique;
-                if (bt != NULL && bt->numImpactPoints() > 0 && bt->impactPoint(0) != NULL)
-                    fin.blockDir = (int)bt->impactPoint(0)->direction;
-                if (fin.blockDir <= 0)
+                if (bt != NULL && bt->isDodge)
                 {
-                    Character* foe = cc->_getAttackTarget().getCharacter();
-                    CombatClass* fc = foe != NULL ? foe->getCombatClass() : NULL;
-                    CombatTechniqueData* ft = fc != NULL ? fc->currentTechnique : NULL;
-                    if (ft != NULL && ft->numImpactPoints() > 0 && ft->impactPoint(0) != NULL)
-                        fin.blockDir = (int)ft->impactPoint(0)->direction;
+                    fin.blockDir = arms::BLOCK_DIR_DODGE;
+                    diag::count("block_dir_from_dodge");
+                }
+                else
+                {
+                    fin.blockDir = blowDir(c, cc);
+                    if (fin.blockDir > 0)
+                        diag::count("block_dir_from_blow");
+                    else if (bt != NULL && bt->numImpactPoints() > 0 && bt->impactPoint(0) != NULL)
+                    {
+                        fin.blockDir = (int)bt->impactPoint(0)->direction;
+                        diag::count("block_dir_from_own_block");
+                    }
                 }
             }
             // Frames in which this dual fighter's target is staggering (the Cross's trigger).
@@ -1584,11 +1834,13 @@ namespace
                     }
                 }
             }
-            // The run holds: isRunning = moving faster than walking right now.
+            // The run holds: isRunning = faster than 0.85 x the fighter's maximum speed right now.
             CharMovement* mv = c->getMovement();
             fin.running = foreign::running(mv != NULL && mv->isRunning(), ent.fg, fgNow);     // a steady run
             // walking up to the enemy keeps the idle stance's arms over the game's legs
             fin.moving = c->getMovementSpeed() > 1.0f;
+            fin.speed = mv != NULL ? mv->currentSpeed : 0.0f;
+            fin.maxSpeed = mv != NULL ? mv->maxSpeed : 0.0f;
             // the rank picks the idle stance (the cached evaluation, the tier the moves use)
             fin.rank = fin.inCombat ? stance::evaluate(c, NULL).tier : 0;
             // Attack clips follow the technique's own progress (Arms.h).
@@ -1621,7 +1873,76 @@ namespace
             fin.blockHitStart = blocked >= 0.0 && fin.nowMs - blocked < 1000.0 ? blocked : -1.0;
             fin.parryBack = fin.parryStart >= 0.0 && defense::lastParryBack(c);
             fin.blockHitBack = fin.blockHitStart >= 0.0 && defense::lastMainBlockBack(c);
+            // probe P29: what the game plays on the body, for the pose lines; an anim_start line per new combat animation
+            fin.anims[0] = 0;
+            fin.tech[0] = 0;
+            if (cc != NULL && (fin.inCombat || m != arms::MIRROR || fin.foreign))
+            {
+                describeAnims(cc->animation, fin.anims, sizeof(fin.anims));
+                if (cc->currentTechnique != NULL)
+                {
+                    char id[64];
+                    combat::recordIdOf(cc->currentTechnique, id, sizeof(id));
+                    _snprintf_s(fin.tech, sizeof(fin.tech), _TRUNCATE, "%s|%s", id, cc->currentTechnique->animation.c_str());
+                }
+                AnimationClassBase::SingleAnimation* ca = strongestCombatAnim(cc->animation);
+                if (ca != NULL && (ca != ent.probeAnim || ca->currentFrameTime01 + 0.2f < ent.probeT))
+                {
+                    diag::count("anim_start");
+                    if (InterlockedIncrement(&g_probeAnimLines) <= diag::budget(PROBE_ANIM_LINES))
+                        kit::Diag("anim_start").kv("who", c->displayName).kv("anim", ca->animName)
+                            .kv("block", ca->isABlockAnimation()).kv("weight", ca->weight).kv("t01", ca->currentFrameTime01)
+                            .kv("whole_body", ca->isAWholeBodyAction).kv("tech", fin.tech).kv("mode", (int)m)
+                            .kv("attack_clip", fin.attackClip).kv("foreign", fin.foreign).kv("anims", fin.anims).emit();
+                }
+                ent.probeAnim = ca;
+                ent.probeT = ca != NULL ? ca->currentFrameTime01 : 0.0f;
+            }
             arms::setFrame(c, fin);
+            // Probe (P28, the side block always on the right): at each block's start, the defender's block
+            // technique against the blow as the game feeds chooseBlock; while it lasts, whether that technique
+            // changes after the clip was picked (Arms.cpp picks it once, at the start).
+            if (m == arms::BLOCK && cc != NULL)
+            {
+                if (!ent.blocking)
+                {
+                    ent.blockStartDefDir = logBlockSide(c, cc, fin.blockDir, arms::blockClipName(c));
+                    ent.blockFoe = cc->_getAttackTarget();
+                    ent.blockStartYaw = yawDeg(c);
+                    ent.blockStartFace = faceOffDeg(c, ent.blockFoe.getCharacter());
+                    ent.blockStartMs = defense::clockMs();
+                }
+                else if (!ent.blockDirChangeSeen && ent.blockStartDefDir != blockDefDir(cc))
+                {
+                    ent.blockDirChangeSeen = true;
+                    diag::count("block_side_def_changed_after_pick");
+                    if (InterlockedIncrement(&g_blockSideLines) <= diag::budget(BLOCK_SIDE_DETAILS))
+                        kit::Diag("block_side_changed").kv("who", nameOf(c)).kv("was", ent.blockStartDefDir)
+                            .kv("now", blockDefDir(cc)).kv("state", (int)cc->combatState).emit();
+                }
+            }
+            // Probe (P28, the guard off the attacker): at the block's end, how far the game turned the fighter
+            // during it and where the attacker of the start stands now.
+            if (m != arms::BLOCK && ent.blocking)
+            {
+                Character* bf = ent.blockFoe.getCharacter();
+                float turned = wrapDeg(yawDeg(c) - ent.blockStartYaw), faceEnd = faceOffDeg(c, bf);
+                float t = std::fabs(turned);
+                diag::count(t < 10.0f ? "block_turn_under_10" : t < 30.0f ? "block_turn_10_30" : t < 60.0f ? "block_turn_30_60"
+                            : "block_turn_over_60");
+                if (std::fabs(faceEnd) < 900.0f && std::fabs(ent.blockStartFace) < 900.0f)
+                    diag::count(std::fabs(faceEnd) < std::fabs(ent.blockStartFace) - 5.0f ? "block_turn_toward_foe"
+                                : std::fabs(faceEnd) > std::fabs(ent.blockStartFace) + 5.0f ? "block_turn_away_from_foe"
+                                : "block_turn_same");
+                Character* now = cc != NULL ? cc->_getAttackTarget().getCharacter() : NULL;
+                if (InterlockedIncrement(&g_blockSideLines) <= diag::budget(BLOCK_SIDE_DETAILS))
+                    kit::Diag("block_end").kv("who", nameOf(c)).kv("ms", (int)(defense::clockMs() - ent.blockStartMs))
+                        .kv("face_start", ent.blockStartFace).kv("face_end", faceEnd).kv("turned", turned)
+                        .kv("target_same", now == bf).kv("now_mode", (int)m).emit();
+            }
+            if (m != arms::BLOCK)
+                ent.blockDirChangeSeen = false;
+            ent.blocking = m == arms::BLOCK;
         }
         for (std::map<Character*, LeftyEntry>::iterator it = g_lefties.begin(); it != g_lefties.end(); ++it)
         {
@@ -1707,9 +2028,9 @@ namespace
                 arms::untrack(it->first);
         }
         g_lefties.clear();
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         g_pending.clear();
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
         diag::count("visual_shutdown");
     }
 
@@ -1730,9 +2051,9 @@ namespace visual
 {
     bool bladeReady(Character* c)
     {
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         bool r = g_ready.find(c) != g_ready.end();
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
         return r;
     }
 
@@ -1786,19 +2107,19 @@ namespace visual
     {
         if (!g_enabled || !g_live || c == NULL)
             return;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         g_pending.push_back(c->getHandle());
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
     }
 
     void noteSheathe(Character* c)
     {
         if (!g_enabled || !g_live || c == NULL)
             return;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         if (g_pendingSheathe.size() < 4096)
             g_pendingSheathe.push_back(c->getHandle());
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
     }
 
     void tick()
@@ -1818,10 +2139,10 @@ namespace visual
             return;
         g_lastTick = now;
         std::vector<hand> pending, sheathes;
-        EnterCriticalSection(&g_lock);
+        ScopedLock guard(g_lock);
         pending.swap(g_pending);
         sheathes.swap(g_pendingSheathe);
-        LeaveCriticalSection(&g_lock);
+        guard.leave();
         // A sheathe matters only to a character we already track; every other NPC's sheathe
         // (hundreds a session) is dropped here.
         for (size_t i = 0; i < sheathes.size(); ++i)
@@ -1855,6 +2176,7 @@ namespace visual
                 e.checkHandsAt = 0;
                 e.restoreUntil = 0;
                 e.verifyAt = 0;
+                e.reposeAt = 0;
                 e.verifiedOk = false;
                 e.refresh = false;
                 e.refreshLateAt = 0;
@@ -1866,6 +2188,8 @@ namespace visual
                 e.dashStall = 0;
                 e.dashDone = false;
                 e.dashClip = -1;
+                e.probeAnim = NULL;
+                e.probeT = 0.0f;
                 e.offHip = false;
                 e.sheathe = false;
                 e.sheatheHip = false;
@@ -1879,7 +2203,13 @@ namespace visual
                 e.drawHidden = false;
                 e.drawStart = 0.0;
                 e.foughtAt = 0.0;
-                found = g_entries.insert(std::make_pair(c, e)).first;
+                e.blocking = false;
+                e.blockStartDefDir = -1;
+                e.blockDirChangeSeen = false;
+                e.blockStartYaw = 0.0f;
+                e.blockStartFace = 999.0f;
+                e.blockStartMs = 0.0;
+                found =g_entries.insert(std::make_pair(c, e)).first;
             }
             // With some mods setWeapon runs constantly without any change, and each call would push
             // the settle time on, so the blade would never be attached or detached in a fight. Only a

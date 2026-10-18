@@ -31,6 +31,9 @@ namespace cfg
     // Main loop: reads GLOBAL CONSTANTS and lays the ini over it. True when a value changed (the modules then
     // re-apply their settings) or the record was found for the first time.
     bool refresh();
+    // The settings page wrote the ini: the main loop refreshes on its next frame instead of its 30 s tick.
+    void requestRefresh();
+    bool takeRefreshRequest();
     bool recordFound();
 
     float f(Id id);                         // F, I, B as a number
@@ -51,6 +54,14 @@ namespace cfg
     std::string baseText(Id id);            // the value without the ini: FCS if the record has the key, else the default
 
     void log();                             // `settings` and one `setting` line per value that is not the default
+
+    // The run stances, a bit per stance (bit 0 = stance 1 ... bit 3 = stance 4, the trail); 0 = none ticked.
+    // runStances: the set in force, any thread: [Animations] run_stances, or the retired run_style where that one
+    // is set at a higher level (an ini key above FCS above the default) or at the same level with run_stances not.
+    unsigned runStances();
+    unsigned runStyleStances(int style);    // the retired run_style: 0 -> 4, 1-3 -> that one, 4 -> 1 and 3
+    unsigned stancesOf(const std::string& list);    // "1,3" -> bits; 0 and anything else are skipped
+    std::string stanceList(unsigned bits);  // bits -> "1,3"; none -> "none" (an empty ini key would not count)
 
     // An ini list `<string id>:<value>,<string id>:<value>` ([NPC] skill, [NPC] path): the entries with a
     // value of 0 or more go into `out`. Returns how many entries were refused.

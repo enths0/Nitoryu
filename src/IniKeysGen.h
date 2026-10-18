@@ -3,15 +3,19 @@
 #pragma once
 
 #define NITORYU_INI_KEYS(X) \
+    X("Animations.advancing_three") \
     X("Animations.angled_block") \
     X("Animations.angled_block_swap") \
     X("Animations.back_guard") \
+    X("Animations.back_guard_hold") \
     X("Animations.beat_cut") \
     X("Animations.big_chop") \
+    X("Animations.big_chop_2") \
     X("Animations.cross_finisher") \
     X("Animations.dash_slash") \
     X("Animations.double_chop") \
     X("Animations.dual_block") \
+    X("Animations.dual_block_cone") \
     X("Animations.dual_chiburi") \
     X("Animations.dual_cut") \
     X("Animations.dual_draw") \
@@ -24,6 +28,8 @@
     X("Animations.high_block") \
     X("Animations.hit_taken") \
     X("Animations.idle_stances") \
+    X("Animations.jog_hold") \
+    X("Animations.lean_carry") \
     X("Animations.limp_arm_swing") \
     X("Animations.main_block") \
     X("Animations.main_block_single") \
@@ -41,12 +47,15 @@
     X("Animations.offhand_block") \
     X("Animations.offhand_block_style") \
     X("Animations.one_two") \
+    X("Animations.our_rengeki") \
     X("Animations.run_hold") \
     X("Animations.run_hold_free_weight") \
+    X("Animations.run_stances") \
     X("Animations.run_style") \
     X("Animations.scissor_block") \
     X("Animations.sheathe_yields_to_jobs") \
     X("Animations.spin") \
+    X("Animations.step_cut") \
     X("Animations.three_cuts") \
     X("Animations.twin_body_cut") \
     X("Animations.twin_shear") \
@@ -219,14 +228,24 @@
     X("Test.force_tier") \
     X("Test.npc_ambidexterity") \
     X("Test.sound_trace") \
+    X("Training.1") \
     X("Training.pair_dummy") \
     X("Training.xp_hit_taken") \
     X("Training.xp_outnumbered") \
     X("Training.xp_outnumbered_ms") \
     X("Training.xp_own_level") \
     X("Training.xp_parry") \
+    X("Training.xp_pull") \
     X("Training.xp_riposte") \
     X("Training.xp_twin") \
+    X("Tuning.ambidexterity_seed") \
+    X("Tuning.armour_floor") \
+    X("Tuning.armour_heavy_cut") \
+    X("Tuning.armour_medium_cut") \
+    X("Tuning.base_strike_weight_high") \
+    X("Tuning.clumsiness") \
+    X("Tuning.pair_weight") \
+    X("Tuning.xp_rate") \
     X("UI.any_weapon_button") \
     X("UI.button_size") \
     X("UI.button_tips") \
@@ -237,15 +256,21 @@
     X("Weapons.refuse") \
 
 #define NITORYU_INI_LEGACY(X) \
+    X("Test.l3_advancing_three", "Animations.advancing_three") \
     X("Test.l3_angled_left", "Animations.angled_block") \
     X("Test.l3_angled_left_impact", "Animations.angled_block") \
     X("Test.l3_angled_right", "Animations.angled_block") \
     X("Test.l3_angled_right_impact", "Animations.angled_block") \
     X("Test.l3_back_guard_high", "Animations.back_guard") \
     X("Test.l3_back_guard_high_main", "Animations.back_guard") \
+    X("Test.l3_back_guard_high_main_held", "Animations.back_guard_hold") \
+    X("Test.l3_back_guard_high_main_held_hit", "Animations.back_guard_hold") \
     X("Test.l3_back_guard_low", "Animations.back_guard") \
     X("Test.l3_back_guard_low_main", "Animations.back_guard") \
+    X("Test.l3_back_guard_low_main_held", "Animations.back_guard_hold") \
+    X("Test.l3_back_guard_low_main_held_hit", "Animations.back_guard_hold") \
     X("Test.l3_big_chop", "Animations.big_chop") \
+    X("Test.l3_big_chop_2", "Animations.big_chop_2") \
     X("Test.l3_block", "Animations.high_block") \
     X("Test.l3_chiburi", "Animations.dual_chiburi") \
     X("Test.l3_cross", "Animations.x_cut") \
@@ -257,6 +282,10 @@
     X("Test.l3_figure_eight", "Animations.figure_eight") \
     X("Test.l3_head_wrap", "Animations.head_wrap") \
     X("Test.l3_hit_taken", "Animations.hit_taken") \
+    X("Test.l3_jog_stance_a", "Animations.jog_hold") \
+    X("Test.l3_jog_stance_b", "Animations.jog_hold") \
+    X("Test.l3_jog_stance_c", "Animations.jog_hold") \
+    X("Test.l3_jog_trail", "Animations.jog_hold") \
     X("Test.l3_main_block", "Animations.main_block_single") \
     X("Test.l3_main_chop", "Animations.main_chop") \
     X("Test.l3_main_hand_cut", "Animations.main_hand_cut") \
@@ -272,6 +301,7 @@
     X("Test.l3_off_shoulder_cut", "Animations.off_shoulder_cut") \
     X("Test.l3_offhand_block", "Animations.offhand_block") \
     X("Test.l3_one_two", "Animations.one_two") \
+    X("Test.l3_our_rengeki", "Animations.our_rengeki") \
     X("Test.l3_run", "Animations.run_hold") \
     X("Test.l3_scissor", "Animations.scissor_block") \
     X("Test.l3_sheathe", "Animations.dual_sheathe") \
@@ -281,6 +311,7 @@
     X("Test.l3_stance_kensei", "Animations.idle_stances") \
     X("Test.l3_stance_kenshi", "Animations.idle_stances") \
     X("Test.l3_stance_ronin", "Animations.idle_stances") \
+    X("Test.l3_step_cut", "Animations.step_cut") \
     X("Test.l3_three_cuts", "Animations.three_cuts") \
     X("Test.l3_twin_body_cut", "Animations.twin_body_cut") \
     X("Test.l3_twin_shear", "Animations.twin_shear") \

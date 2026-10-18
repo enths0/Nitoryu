@@ -51,7 +51,7 @@
 
 namespace
 {
-    const char* VERSION = "1.2.0";
+    const char* VERSION = "1.3.0";
     // The counts line: every 30 s in stage (tests), every 2 min in prod, so a short session still logs its counts.
     const DWORD COUNTS_STAGE_MS = 30000;
     const DWORD COUNTS_PROD_MS = 120000;
@@ -348,7 +348,8 @@ namespace
         { Timed t(SP_HUD); hud::tick(); }       // the marks above the heads
         { Timed t(SP_UI); ui::tick(); }         // the hover text of the inventory buttons
         DWORD now = GetTickCount();
-        if (g_lastConstants == 0 || now - g_lastConstants > CONSTANTS_EVERY_MS)
+        bool pageWrote = cfg::takeRefreshRequest();     // a settings page change takes effect at once
+        if (pageWrote || g_lastConstants == 0 || now - g_lastConstants > CONSTANTS_EVERY_MS)
         {
             { Timed t(SP_CONSTANTS); defense::readConstants(); }    // after a load the record may have changed
             // The settings from FCS (GLOBAL CONSTANTS), the ini laid over them. A change (the first read, or
@@ -387,7 +388,7 @@ namespace
         {
             { Timed t(SP_COUNTS); diag::emitCounts(); }
             { Timed t(SP_HOOKS); diag::emitHooks(); }       // every hook's calls / ours / passed, session totals
-            { Timed t(SP_FIGHT); combat::emitFight(); }     // stage only (empty in prod)
+            { Timed t(SP_FIGHT); combat::emitFight(); combat::emitPace(); }
             { Timed t(SP_COST); emitCost(); }
             g_lastCounts = now;
         }

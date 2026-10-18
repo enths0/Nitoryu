@@ -4,6 +4,7 @@
 //   Info is copied out by value. g_iniAllow and g_iniRefuse are written once in init and only read after it.
 
 #include "kit/input.h"   // Windows.h with NOMINMAX first
+#include "Lock.h"
 
 #include <core/Functions.h>
 #include <kenshi/Kenshi.h>     // KenshiLib::GetKenshiVersion
@@ -91,8 +92,8 @@ namespace
 
     struct Lock
     {
-        Lock() { EnterCriticalSection(&g_lock); }
-        ~Lock() { LeaveCriticalSection(&g_lock); }
+        Lock() { held::enter(g_lock); }
+        ~Lock() { held::leave(g_lock); }
     };
 
     float clamp01x(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -414,7 +415,8 @@ namespace
     // object: fault into a counter instead of the game. No C++ objects live in
     // guarded()'s frame (C2712).
     // With /EHsc the frames between the fault and this __except are left without their destructors, so
-    // compute() and what it calls never read game memory while one of our locks is held. A stack overflow
+    // compute() and what it calls never read game memory while one of our locks is held; if a fault comes
+    // under one anyway, held::releaseSince leaves the locks taken inside (Lock.h). A stack overflow
     // is not caught: swallowed, the next one would end the game with no dump.
     struct ComputeCtx
     {
@@ -431,9 +433,11 @@ namespace
 
     bool guarded(void (*fn)(void*), void* ctx)
     {
+        int mark = held::depth();
         __try { fn(ctx); return true; }
         __except (GetExceptionCode() == EXCEPTION_STACK_OVERFLOW ? EXCEPTION_CONTINUE_SEARCH : EXCEPTION_EXECUTE_HANDLER)
         {
+            held::releaseSince(mark);
             return false;
         }
     }
@@ -446,6 +450,7 @@ namespace
         ctx.out = blank("fault");
         if (!guarded(computeInto, &ctx))
         {
+            held::reportFreed();
             diag::count("stance_fault");
             return blank("fault");
         }
