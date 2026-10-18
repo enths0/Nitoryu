@@ -71,7 +71,7 @@
     X(CLIP_BACK_LOW_MAIN_HELD_HIT, "nitoryu back guard low main held hit", "back_guard_low_main_held_hit", "back_guard_hold", "l3_back_guard_low_main_held_hit", "l3_back_guard_low_main_held_hit", true, NULL) \
     X(CLIP_BACK_HIGH_MAIN_HELD, "nitoryu back guard high main held", "back_guard_high_main_held", "back_guard_hold", "l3_back_guard_high_main_held", "l3_back_guard_high_main_held", true, NULL) \
     X(CLIP_BACK_HIGH_MAIN_HELD_HIT, "nitoryu back guard high main held hit", "back_guard_high_main_held_hit", "back_guard_hold", "l3_back_guard_high_main_held_hit", "l3_back_guard_high_main_held_hit", true, NULL) \
-    X(CLIP_STEP_CUT, "nitoryu step cut", "step_cut", "step_cut", "l3_step_cut", "l3_step_cut", true, "downward combo") \
+    X(CLIP_STEP_CUT, "nitoryu step cut", "step_cut", "step_cut", "l3_step_cut", "l3_step_cut", true, "ma chudan") \
     X(CLIP_BIG_CHOP_2, "nitoryu big chop 2", "big_chop_2", "big_chop_2", "l3_big_chop_2", "l3_big_chop_2", true, "bigchopv2") \
     X(CLIP_OUR_RENGEKI, "nitoryu our rengeki", "our_rengeki", "our_rengeki", "l3_our_rengeki", "l3_our_rengeki", true, "bigchopv2") \
     X(CLIP_ADVANCING_THREE, "nitoryu advancing three", "advancing_three", "advancing_three", "l3_advancing_three", "l3_advancing_three", true, "flyknee")

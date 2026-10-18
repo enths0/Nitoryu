@@ -51,7 +51,7 @@
 
 namespace
 {
-    const char* VERSION = "1.3.0";
+    const char* VERSION = "1.3.1";
     // The counts line: every 30 s in stage (tests), every 2 min in prod, so a short session still logs its counts.
     const DWORD COUNTS_STAGE_MS = 30000;
     const DWORD COUNTS_PROD_MS = 120000;
