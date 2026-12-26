@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <!-- What ships: no folder of the build machine in it, line numbers in a player's log, the same bytes from the same sources. -->
+    <PathMap>$(MSBuildThisFileDirectory)=/nitoryu/src/,$(NuGetPackageRoot)=/packages/</PathMap>
+    <DebugType>embedded</DebugType>
+    <Deterministic>true</Deterministic>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,11 @@
+{
+  "id": "nitoryu.addon.sample",
+  "apiVersion": 9,
+  "version": "1.0.0",
+  "gameVersion": ">=0.46.2",
+  "assemblies": ["NitoryuAddonSample.dll"],
+  "entry": "NitoryuAddonSample.Entry",
+  "dependencies": [
+    { "id": "enths0.nitoryu", "version": ">=1.0.0 <2.0.0", "optional": true }
+  ]
+}

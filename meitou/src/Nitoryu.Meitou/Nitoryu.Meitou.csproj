@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Not Nitoryu.Meitou: inside such a namespace the name Meitou would no longer be the client's. -->
+    <RootNamespace>Nitoryu.Port</RootNamespace>
+    <MeitouPublicized>true</MeitouPublicized>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Meitou.References" Version="[0.46.2]" />
+    <ProjectReference Include="../Nitoryu.Api/Nitoryu.Api.csproj" />
+    <ProjectReference Include="../Nitoryu.Core/Nitoryu.Core.csproj" />
+  </ItemGroup>
+</Project>

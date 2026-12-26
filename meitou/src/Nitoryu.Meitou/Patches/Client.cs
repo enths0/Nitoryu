@@ -1,0 +1,45 @@
+using HarmonyLib;
+using Meitou.Simulation;
+using Meitou.Simulation.Bodies;
+using Meitou.Simulation.Combat;
+
+namespace Nitoryu.Port.Patches;
+
+/// <summary>
+/// The client's own methods the port calls and a release since 0.46.2 changed: one DLL serves them all.
+/// </summary>
+internal static class Client
+{
+    delegate void Gain46(CombatSystem combat, World world, int a, int d, CharacterCold attacker, CharacterCold defender, XpEvent his, XpEvent? hers, float damage);
+    delegate void Gain49(CombatSystem combat, World world, int a, int d, CharacterCold attacker, CharacterCold defender, XpEvent his, XpEvent? hers, float damage, float scale);
+    delegate float Factor(Sparring sparring, World world, int a, int d);
+
+    static Gain46? _gain46;
+    static Gain49? _gain49;
+    static Factor? _factor;
+
+    /// <summary>Finds them all at the start, so that a fight never meets a missing one.</summary>
+    internal static void Bind()
+    {
+        const string Gain = "GainCombatXp";
+        Type[] blow = [typeof(World), typeof(int), typeof(int), typeof(CharacterCold), typeof(CharacterCold), typeof(XpEvent), typeof(XpEvent?), typeof(float)];
+        if (AccessTools.DeclaredMethod(typeof(CombatSystem), Gain, blow) is { } old)
+        {
+            _gain46 = old.CreateDelegate<Gain46>();
+            return;
+        }
+        // 0.49: a share for sparring players.
+        if (AccessTools.DeclaredMethod(typeof(CombatSystem), Gain, [.. blow, typeof(float)]) is not { } now
+            || AccessTools.DeclaredMethod(typeof(Sparring), "XpFactor", [typeof(World), typeof(int), typeof(int)]) is not { } factor)
+            throw new InvalidOperationException($"{nameof(CombatSystem)}.{Gain} is not the method this version was made for");
+        (_gain49, _factor) = (now.CreateDelegate<Gain49>(), factor.CreateDelegate<Factor>());
+    }
+
+    /// <summary>The experience of a blocked blow, for both sides.</summary>
+    internal static void BlockXp(CombatSystem combat, World world, int a, int d)
+    {
+        var (attacker, defender) = (world.Characters.Cold(a)!, world.Characters.Cold(d)!);
+        if (_gain49 is { } gain) gain(combat, world, a, d, attacker, defender, XpEvent.GlancingHit, XpEvent.Defended, 0, _factor!(world.Players.Sparring, world, a, d));
+        else _gain46!(combat, world, a, d, attacker, defender, XpEvent.GlancingHit, XpEvent.Defended, 0);
+    }
+}

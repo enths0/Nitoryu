@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Meitou.References" Version="[0.46.2]" />
+    <!-- In your own project: <Reference Include="Nitoryu.Api" HintPath="...\Nitoryu\Nitoryu.Api.dll" Private="false" />. Never ship a copy of the DLL. -->
+    <ProjectReference Include="../../src/Nitoryu.Api/Nitoryu.Api.csproj" Private="false" ExcludeAssets="runtime" />
+  </ItemGroup>
+</Project>
