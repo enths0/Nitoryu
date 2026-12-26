@@ -3,9 +3,11 @@ using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Meitou.Data.Characters;
 using Meitou.Data.Gameplay.Combat;
+using Meitou.Data.Ui;
 using Meitou.Game;
 using Meitou.Game.Host;
 using Meitou.Game.Host.WorldSync;
+using Meitou.Game.Ui;
 using Meitou.Simulation;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Combat;
@@ -93,6 +95,8 @@ internal static class Patches
                     typeof(CharacterAppearance).MakeByRefType());
             pose();
         });
+        Part("the buttons in a window another mod lays out", () =>
+            Patch(harmony, typeof(AddFaithfulContent), typeof(ScreenRouter), "AddFaithfulContent", typeof(void), typeof(string), typeof(List<UiControl>)));
         log($"{Ran.Count} patches");
 
         void Part(string mechanic, Action patch)
@@ -334,5 +338,28 @@ internal static class Derive
             if (BladePose.Edit(__instance, shape, overrides)) Patches.Saw(ref _ran, nameof(Derive));
         }
         catch (Exception error) { BladePose.Failed(error); }
+    }
+}
+
+/// <summary>The buttons go after a slot that another mod moved once the window was finished.</summary>
+internal static class AddFaithfulContent
+{
+    static bool _ran;
+
+    internal static Buttons? Buttons;
+
+    [HarmonyAfter("nue.unified"), HarmonyPriority(Priority.Last)]
+    static void Postfix(string id, List<UiControl> controls)
+    {
+        try
+        {
+            Patches.Saw(ref _ran, nameof(AddFaithfulContent));
+            Buttons?.Follow(id, controls);
+        }
+        catch (Exception error)
+        {
+            Buttons = null;   // the fight has no part in it
+            Duels.Say($"{nameof(AddFaithfulContent)}: {error}");
+        }
     }
 }

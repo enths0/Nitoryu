@@ -18,6 +18,7 @@ it's the same mod as in the original Kenshi: pairs, ranks, moves, parries, anima
 3. **Two settings need a restart**, their hints say which.
 4. **C++ add-ons of Nitoryu don't load in Meitou.** An add-on needs a C# version, the API is in `Nitoryu.Api.dll`.
 5. **Taking the mod out:** saves load fine without it and the characters keep their numbers. The Pair Training Dummies you built are gone once you save without the mod, Meitou drops buildings of a missing mod.
+6. **NUE (Native UI Enhancement) works.** The buttons are in the corner of its Primary I slot. Its Barter page doesn't show them.
 
 ## If something is broken
 
@@ -25,4 +26,4 @@ write in Bug Reports: what happened, how to repeat it, your mod list, the Meitou
 
 ## Sources
 
-GPL-3.0. the sources of this exact version: https://github.com/enths0/Nitoryu/tree/meitou-v1.0.0/meitou
+GPL-3.0. the sources of this exact version: https://github.com/enths0/Nitoryu/tree/meitou-v1.0.1/meitou

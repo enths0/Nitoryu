@@ -1,3 +1,4 @@
+using Meitou.Data.Ui;
 using Meitou.Game.Host.Input;
 using Meitou.Game.Ui;
 using Meitou.Simulation;
@@ -17,6 +18,8 @@ internal sealed class Buttons(Rules rules, Look look) : IUiExtension
     (CharacterId Id, long Tick) _asked;
     // By the button's argument: several inventories may be open at once.
     readonly Dictionary<string, Action> _presses = [];
+    // By the window: where its slot was when the buttons were put there.
+    readonly Dictionary<string, UiRect> _slots = [];
 
     public string Id => "nitoryu.buttons";
 
@@ -34,8 +37,7 @@ internal sealed class Buttons(Rules rules, Look look) : IUiExtension
                 return null;
             }
             var ini = rules.Options.Ini;
-            int size = (int)(ini.Number("UI", "button_size") ?? 22);
-            if (size is < 12 or > 64) size = 22;
+            int size = Size;
             var root = new UiNode("nitoryu-buttons") { Pickable = false };
             void Add(string id, StanceSwitch which, int place, string picture, string tip)
             {
@@ -52,9 +54,41 @@ internal sealed class Buttons(Rules rules, Look look) : IUiExtension
             if (ini.On("UI", "toggle_button") && (sheet.Paired || !sheet.On)) Add("nitoryu-dual", StanceSwitch.Dual, 0, sheet.On ? "two_blades" : "one_blade", "tip.stance_button");
             if (ini.On("UI", "any_weapon_button") && (sheet.Any || sheet.NeedsAny))
                 Add("nitoryu-any", StanceSwitch.AnyWeapon, 1, sheet.Any ? "any_weapon" : "any_weapon_off", "tip.any_weapon_button");
-            return root.Children.Count > 0 ? root : null;
+            if (root.Children.Count == 0) return null;
+            _slots[context.Screen] = context.Anchor;
+            return root;
         });
     }
+
+    int Size => (int)(rules.Options.Ini.Number("UI", "button_size") ?? 22) is >= 12 and <= 64 and var size ? size : 22;
+
+    /// <summary>
+    /// A mod that lays the finished window out again (NUE) moves the slot away from the buttons: they go after it, and away with it. In a slot it made
+    /// smaller they shrink to three eighths of its height and take the left corner: the weapon lies there from the bottom left to the top right.
+    /// </summary>
+    internal void Follow(string screen, List<UiControl> controls)
+    {
+        if (!_slots.Remove(screen, out var was)) return;
+        if (controls.Find(c => c.Name == Slot) is not { Bounds: var slot })
+        {
+            controls.RemoveAll(Ours);
+            return;
+        }
+        if (slot == was) return;
+        bool small = slot.Width < was.Width;
+        int size = small ? Math.Min(Size, (int)(slot.Height * 3 / 8)) : Size, place = -1;
+        for (int i = 0; i < controls.Count; i++)
+        {
+            if (!Ours(controls[i]) || controls[i].Name.EndsWith("/nitoryu-buttons", StringComparison.Ordinal)) continue;   // that one only holds them
+            bool icon = controls[i].Name.EndsWith("-icon", StringComparison.Ordinal);   // comes after its button
+            if (!icon) place++;
+            float x = small ? slot.X + place * (size + 2) : slot.X + slot.Width - size - place * (size + 2);
+            var button = new UiRect(x, slot.Y, size, size);
+            controls[i] = controls[i] with { Bounds = icon ? new(x + 2, slot.Y + 2, size - 4, size - 4) : button, Clip = button };
+        }
+    }
+
+    bool Ours(UiControl control) => control.Name.StartsWith(Id + ":", StringComparison.Ordinal);
 
     /// <summary>The key of the settings' Controls page: the stance of the first selected character.</summary>
     internal void Key(ModKeyContext context)

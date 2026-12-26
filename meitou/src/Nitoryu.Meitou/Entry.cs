@@ -103,6 +103,7 @@ public sealed class Entry : IMod, IModDataPhase, INitoryu
         context.MeitouUi.AddPortraitOverlay((_, member, _, area) => marks.Seen(member, area));
         context.AddKeyAction("stance", texts.Hotkey, buttons.Key, Buttons.Hotkey(settings.Options.Ini));
         BladePose.Works = false;
+        Patches.AddFaithfulContent.Buttons = buttons;
         context.AddPoseModifier(new BladePose());
         Patches.Patches.Apply(context.Harmony, context.Log, () => BladePose.Start(PoseRules.Read(settings.Options), context.Log));
         Duels.Stopped = false;

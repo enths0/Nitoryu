@@ -20,6 +20,7 @@
 3. **再起動が必要な設定が二つ**あります。どれかはヒントに書いてあります。
 4. **Nitoryu の C++ アドオンは Meitou では読み込まれません。** アドオンには C# 版が必要です。API は `Nitoryu.Api.dll` にあります。
 5. **MOD を外す場合：** セーブは MOD なしでも読み込め、キャラクターの数値は残ります。ただし MOD なしでセーブすると、建てた二刀用訓練人形は消えます。Meitou は存在しない MOD の建物を破棄するためです。
+6. **NUE（Native UI Enhancement）に対応しています。** ボタンは NUE の Primary I スロットの角にあります。NUE の Barter ページには表示されません。
 
 ## うまく動かないとき
 
@@ -27,4 +28,4 @@ Bug Reports に、何が起きたか、再現の仕方、mod の一覧、Meitou 
 
 ## ソースコード
 
-GPL-3.0。このバージョンのソース：https://github.com/enths0/Nitoryu/tree/meitou-v1.0.0/meitou
+GPL-3.0。このバージョンのソース：https://github.com/enths0/Nitoryu/tree/meitou-v1.0.1/meitou

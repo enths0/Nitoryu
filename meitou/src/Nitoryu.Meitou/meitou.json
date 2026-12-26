@@ -1,7 +1,7 @@
 {
   "id": "enths0.nitoryu",
   "apiVersion": 9,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "gameVersion": ">=0.46.2",
   "incompatible": ["dxseba.nitoryu"],
   "assemblies": [

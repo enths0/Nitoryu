@@ -20,6 +20,7 @@
 3. **有两项设置需要重启游戏**，提示里写了是哪两项。
 4. **Nitoryu 的 C++ 附加插件在 Meitou 里不会加载。** 附加插件需要 C# 版本，API 在 `Nitoryu.Api.dll` 里。
 5. **移除模组时：** 没有它存档也能正常读取，角色的数值会保留。但在没有模组的情况下存档后，已建造的配对训练假人会消失，因为 Meitou 会丢弃缺失模组的建筑。
+6. **支持 NUE（Native UI Enhancement）。** 按钮在它的 Primary I 格子的角上。它的 Barter 页面不显示这些按钮。
 
 ## 出了问题怎么办
 
@@ -27,4 +28,4 @@
 
 ## 源代码
 
-GPL-3.0。这个版本的源代码：https://github.com/enths0/Nitoryu/tree/meitou-v1.0.0/meitou
+GPL-3.0。这个版本的源代码：https://github.com/enths0/Nitoryu/tree/meitou-v1.0.1/meitou
