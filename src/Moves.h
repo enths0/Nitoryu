@@ -152,15 +152,15 @@ namespace moves
 
     inline SheatheDef sheathe(int clip)
     {
-        SheatheDef back = { 35.0f / 30.0f, 45.0f / 30.0f, 66.0f / 30.0f };
-        SheatheDef onHip = { 34.0f / 30.0f, 38.0f / 30.0f, 62.0f / 30.0f };
-        SheatheDef chiburi = { 49.0f / 30.0f, 59.0f / 30.0f, 80.0f / 30.0f };
-        SheatheDef chiburiHip = { 49.0f / 30.0f, 60.0f / 30.0f, 74.0f / 30.0f };
+        SheatheDef back = { 35.0f / 30.0f, 45.0f / 30.0f, 68.0f / 30.0f };
+        SheatheDef onHip = { 35.0f / 30.0f, 45.0f / 30.0f, 68.0f / 30.0f };
+        SheatheDef chiburi = { 49.0f / 30.0f, 59.0f / 30.0f, 82.0f / 30.0f };
+        SheatheDef chiburiHip = { 49.0f / 30.0f, 59.0f / 30.0f, 82.0f / 30.0f };
         return clip == arms::CLIP_SHEATHE_HIP ? onHip : clip == arms::CLIP_CHIBURI ? chiburi
             : clip == arms::CLIP_CHIBURI_HIP ? chiburiHip : back;
     }
 
-    // The dual draw's moment "blades in the hands" (frame 19 of 44 at 30 fps): until then both blades hang
+    // The dual draw's moment "blades in the hands" (frame 19 of 46 at 30 fps): until then both blades hang
     // on the back (Visual.cpp, the dual draw's hold). The hip draw has the same grip frame. A re-timed clip
     // needs its number changed here too.
     inline float drawGripS() { return 19.0f / 30.0f; }

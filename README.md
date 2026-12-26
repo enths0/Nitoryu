@@ -2,9 +2,11 @@
 
 *Русская версия: `README_RU.md`. 中文: `README_ZH.md`. 日本語: `README_JA.md`.*
 
+*on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3812165089) and [Nexus Mods](https://www.nexusmods.com/kenshi/mods/2239).*
+
 hi all! this is a mod for fighting with paired blades in Kenshi. a fighter carrying two blades draws both and fights with one in each hand: the main hand swings as usual, the second blade adds its own strikes, twin strikes, parries and a few special moves.
 
-I play with it myself, full time, on a Second Life of Kenshi build + 200 mods on top. I'm not an animator, so go easy on the animations. there are 50+ of my own now (attacks, blocks, block impacts, runs, draws and sheathes, a combat stance per rank and the moves that come with skill), and in 1.1.0 I redid most of them, so they finally look like proper sword work. still far from perfect, but a level above what was there.
+I play with it myself, full time, on a Second Life of Kenshi build + 200 mods on top. I'm not an animator, so go easy on the animations. there are 50+ of my own now (attacks, blocks, block impacts, runs, draws and sheathes, a combat stance per rank and the moves that come with skill), and in 1.4.0 I redid almost all of them from scratch, with weight in the swing and the body going after the blade. still far from perfect, but a level above what was there.
 
 at the start you'll be weaker than with one blade. as you level, new strikes, blocks and moves open up, and at stats ~80 a dual fighter is 25-30% stronger than an equal opponent with one sword and holds off several enemies.
 
@@ -16,6 +18,7 @@ the mod is playable, but the work goes on: more moves, more animations, and I'll
 - **Kenshi 1.0.65** (Steam tested, GOG should work). On other game versions the dual stance stays off (one line in the log), left-hand fighting still works.
 - Don't use it together with DualWieldProbe: both change the same combat code. Nitoryu doesn't turn itself off anymore, it only leaves a line in the log, so what happens in fights is on you.
 - **[Mod Config Menu](https://steamcommunity.com/sharedfiles/filedetails/?id=3813761584)** is optional, but highly recommended: every setting of Nitoryu in the game, switched in a click.
+- **[MeitouClient](https://github.com/VlcekM/MeitouClient)** 0.46.2 or newer works too (since 1.4.0), from the same mod folder. RE_Kenshi and Mod Config Menu are not needed there, the rest is in `MEITOU.md`.
 
 ## Install
 

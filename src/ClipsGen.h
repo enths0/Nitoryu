@@ -7,7 +7,7 @@
 
 #define NITORYU_L3_CLIPS(X) \
     X(CLIP_BLOCK_LEFT, "nitoryu block left", "high_block", "high_block", "l3_block", "l3_block", true, NULL) \
-    X(CLIP_SCISSOR, "nitoryu scissor block", "scissor_block", "scissor_block", "l3_scissor", "l3_scissor", false, NULL) \
+    X(CLIP_SCISSOR, "nitoryu scissor block", "scissor_block", "scissor_block", "l3_scissor", "l3_scissor", true, NULL) \
     X(CLIP_DRAW, "nitoryu dual draw", "dual_draw", "dual_draw", "l3_draw", "l3_draw", false, NULL) \
     X(CLIP_X_CUT, "nitoryu x cut", "x_cut", "x_cut", "l3_cross", "l3_cross", true, "chop down static") \
     X(CLIP_DASH, "nitoryu dash slash", "dash_slash", "dash_slash", "l3_dash", "l3_dash", true, "flyknee") \
@@ -17,7 +17,7 @@
     X(CLIP_TWIN_SWEEP, "nitoryu twin sweep", "twin_sweep", "twin_sweep", "l3_twin_sweep", "l3_twin_sweep", true, "chop down static") \
     X(CLIP_DUAL_IMPACT_L, "nitoryu dual block left impact", "dual_impact_left", "dual_block", "l3_dual_block", "l3_dual_impact_l", true, NULL) \
     X(CLIP_DUAL_IMPACT_R, "nitoryu dual block right impact", "dual_impact_right", "dual_block", "l3_dual_block", "l3_dual_impact_r", true, NULL) \
-    X(CLIP_MAIN_BLOCK, "nitoryu main block", "main_block", "main_block_single", "l3_main_block", "l3_main_block", false, NULL) \
+    X(CLIP_MAIN_BLOCK, "nitoryu main block", "main_block", "main_block_single", "l3_main_block", "l3_main_block", true, NULL) \
     X(CLIP_MAIN_IMPACT, "nitoryu main block impact", "main_impact", "main_block_single", "l3_main_block", "l3_main_impact", true, NULL) \
     X(CLIP_OFF_BLOCK, "nitoryu offhand block", "offhand_block", "offhand_block", "l3_offhand_block", "l3_offhand_block", true, NULL) \
     X(CLIP_TWIN_BODY_CUT, "nitoryu twin body cut", "twin_body_cut", "twin_body_cut", "l3_twin_body_cut", "l3_twin_body_cut", true, "chop left") \
@@ -74,15 +74,16 @@
     X(CLIP_STEP_CUT, "nitoryu step cut", "step_cut", "step_cut", "l3_step_cut", "l3_step_cut", true, "ma chudan") \
     X(CLIP_BIG_CHOP_2, "nitoryu big chop 2", "big_chop_2", "big_chop_2", "l3_big_chop_2", "l3_big_chop_2", true, "bigchopv2") \
     X(CLIP_OUR_RENGEKI, "nitoryu our rengeki", "our_rengeki", "our_rengeki", "l3_our_rengeki", "l3_our_rengeki", true, "bigchopv2") \
-    X(CLIP_ADVANCING_THREE, "nitoryu advancing three", "advancing_three", "advancing_three", "l3_advancing_three", "l3_advancing_three", true, "flyknee")
+    X(CLIP_ADVANCING_THREE, "nitoryu advancing three", "advancing_three", "advancing_three", "l3_advancing_three", "l3_advancing_three", true, "flyknee") \
+    X(CLIP_SCISSOR_IMPACT, "nitoryu scissor block impact", "scissor_impact", "scissor_block", "l3_scissor", "l3_scissor_impact", true, NULL)
 
 // Held clips: X(enum, first held frame, last held frame, last frame of the clip). The plugin loops the held
 // stretch while the game keeps the block, then plays on from the last held frame.
 #define NITORYU_L3_HOLDS(X) \
-    X(CLIP_BACK_LOW_MAIN_HELD, 7, 25, 32) \
-    X(CLIP_BACK_LOW_MAIN_HELD_HIT, 7, 25, 45) \
-    X(CLIP_BACK_HIGH_MAIN_HELD, 7, 25, 32) \
-    X(CLIP_BACK_HIGH_MAIN_HELD_HIT, 7, 25, 45)
+    X(CLIP_BACK_LOW_MAIN_HELD, 9, 24, 45) \
+    X(CLIP_BACK_LOW_MAIN_HELD_HIT, 9, 24, 63) \
+    X(CLIP_BACK_HIGH_MAIN_HELD, 9, 24, 45) \
+    X(CLIP_BACK_HIGH_MAIN_HELD_HIT, 9, 24, 63)
 
 // Clips whose root track carries only the offset from the base's travel (the registry's `travel_offset`,
 // make_tracks.py): the plugin adds it to the game's root. Any other full-body clip's root holds the base's
@@ -92,11 +93,17 @@
     X(CLIP_DASH) \
     X(CLIP_SPIN) \
     X(CLIP_TWIN_SWEEP) \
+    X(CLIP_TWIN_BODY_CUT) \
     X(CLIP_ONE_TWO) \
     X(CLIP_OFF_BACKHAND) \
     X(CLIP_OFF_LEG_CUT) \
     X(CLIP_DOUBLE_CHOP) \
     X(CLIP_TWIN_SHEAR) \
+    X(CLIP_HEAD_WRAP) \
+    X(CLIP_DUAL_CUT) \
+    X(CLIP_OFF_HAND_CUT) \
+    X(CLIP_MAIN_HAND_CUT) \
+    X(CLIP_FIGURE_EIGHT) \
     X(CLIP_THREE_CUTS) \
     X(CLIP_OFF_BELLY_CUT) \
     X(CLIP_MAIN_CHOP) \
@@ -104,6 +111,8 @@
     X(CLIP_MAIN_LEVEL_CUT) \
     X(CLIP_OFF_HIGH_CUT) \
     X(CLIP_MAIN_SHORT_CUT) \
+    X(CLIP_BIG_CHOP) \
+    X(CLIP_TWO_STEP) \
     X(CLIP_STEP_CUT) \
     X(CLIP_BIG_CHOP_2) \
     X(CLIP_OUR_RENGEKI) \

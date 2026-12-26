@@ -92,8 +92,9 @@ namespace
     } g_holdInit;
     enum HoldPhase { HOLD_NONE, HOLD_ON, HOLD_OFF, HOLD_HIT };
     // A blocked hit during a held back guard plays the held hit clip from the end of its hold; this many key frames
-    // later (its recovery, f34 of 45) it goes back into the hold if the game still keeps the block.
-    const int HOLD_HIT_BACK_FRAMES = 9;
+    // later (the blow is thrown off and the held pose is back: f42 of 63) it goes back into the hold if the game still
+    // keeps the block.
+    const int HOLD_HIT_BACK_FRAMES = 18;
     const float CLIP_IN_S = 0.06f;          // blend into the clip
     const float CLIP_OUT_S = 0.10f;         // and back to the game's pose at its end
     const float CLIP_YIELD_S = 0.10f;       // a clip gives way this fast to a swing, a block or a hit
@@ -1161,8 +1162,8 @@ namespace
             // the angled and overhead guards and their blocked hits
             || k == arms::CLIP_ANGLED_L || k == arms::CLIP_ANGLED_R || k == arms::CLIP_ANGLED_L_IMPACT
             || k == arms::CLIP_ANGLED_R_IMPACT || k == arms::CLIP_MAIN_OVERHEAD || k == arms::CLIP_MAIN_OVERHEAD_IMPACT
-            // the one-blade main-hand block and its blocked hit
-            || k == arms::CLIP_MAIN_BLOCK || k == arms::CLIP_MAIN_IMPACT
+            // the one-blade main-hand block and its blocked hit, the scissor's blocked hit
+            || k == arms::CLIP_MAIN_BLOCK || k == arms::CLIP_MAIN_IMPACT || k == arms::CLIP_SCISSOR_IMPACT
             // the back guards
             || k == arms::CLIP_BACK_LOW || k == arms::CLIP_BACK_LOW_MAIN || k == arms::CLIP_BACK_HIGH
             || k == arms::CLIP_BACK_HIGH_MAIN
@@ -1176,7 +1177,7 @@ namespace
         return k == arms::CLIP_BLOCK_LEFT || k == arms::CLIP_OFF_BLOCK
             || k == arms::CLIP_DUAL_IMPACT_L || k == arms::CLIP_DUAL_IMPACT_R
             || k == arms::CLIP_ANGLED_L_IMPACT || k == arms::CLIP_ANGLED_R_IMPACT || k == arms::CLIP_MAIN_OVERHEAD_IMPACT
-            || k == arms::CLIP_MAIN_IMPACT || k == arms::CLIP_HIT_TAKEN
+            || k == arms::CLIP_MAIN_IMPACT || k == arms::CLIP_SCISSOR_IMPACT || k == arms::CLIP_HIT_TAKEN
             || k == arms::CLIP_BACK_LOW || k == arms::CLIP_BACK_LOW_MAIN || k == arms::CLIP_BACK_HIGH
             || k == arms::CLIP_BACK_HIGH_MAIN;
     }
@@ -1551,10 +1552,11 @@ namespace
             carryLean(s, tl, ti, env, k, "clip");
         if (body && diag::stage())
             diag::count("l3_full_body_reaction_frame");
-        // The block clips are authored facing forward on the vanilla block's body. Another mod's
-        // block may stand side-on, and the X would follow the turned pelvis and point past the enemy.
-        // Square the chest to the fighter's facing (the enemy he blocks) while the clip plays.
-        if (k == arms::CLIP_SCISSOR || k == arms::CLIP_BLOCK_LEFT)
+        // The second blade's parry is authored facing forward on the vanilla block's body. Another mod's
+        // block may stand side-on, and the blade would follow the turned pelvis and point past the enemy.
+        // Square the chest to the fighter's facing (the enemy he blocks) while the clip plays. (The scissor
+        // stands on its own legs and turns its body itself.)
+        if (k == arms::CLIP_BLOCK_LEFT)
             squareChest(rig, s.tgt, env);
         return true;
     }
@@ -3210,7 +3212,7 @@ namespace arms
                     startClip(s, pk, in.parryStart);
             }
             // A hit the main hand blocked (dual fighter) plays the blocked hit of our guard that is up
-            // (angled, overhead, one-blade), or the back guard from behind.
+            // (angled, overhead, one-blade, scissor), or the back guard from behind.
             if (in.blockHitStart >= 0.0 && s.blockHitStart != in.blockHitStart)
             {
                 s.blockHitStart = in.blockHitStart;
@@ -3245,7 +3247,9 @@ namespace arms
                     startClip(s, CLIP_MAIN_OVERHEAD_IMPACT, in.blockHitStart);
                 else if (s.blockKind == CLIP_MAIN_BLOCK && g_clipOn[CLIP_MAIN_IMPACT])
                     startClip(s, CLIP_MAIN_IMPACT, in.blockHitStart);
-                // no guard of ours up (the game's block: outside the front cone, from behind) or the scissor:
+                else if (s.blockKind == CLIP_SCISSOR && g_clipOn[CLIP_SCISSOR_IMPACT])
+                    startClip(s, CLIP_SCISSOR_IMPACT, in.blockHitStart);
+                // no guard of ours up (the game's block: outside the front cone, from behind):
                 // no impact clip. The dual block impacts are not played any more: over the game's block they
                 // threw back a guard that was never shown.
                 else

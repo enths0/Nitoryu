@@ -137,7 +137,7 @@
     X(0, "Animations", "two_step", T, "1", 0, 1, 0, 0, "", "Two step", \
       "Ronin: a twin strike from range, the one-two walking in: the right blade down on the first step, the left across on the second") \
     X(0, "Animations", "our_rengeki", T, "1", 0, 1, 0, 0, "", "Rengeki", \
-      "Ronin: two level cuts on a gliding approach, the right through the neck, the left through the belly") \
+      "Ronin: one turn throws both blades, the left opens out of the belly, then the right falls from over the shoulder in a deep lunge") \
     X(0, "Animations", "advancing_three", T, "1", 0, 1, 0, 0, "", "Advancing three", \
       "Kenshi and up: three steps in and three cuts, quick, quick, then a wide swing round over the head") \
     X(0, "Animations", "double_chop", T, "1", 0, 1, 0, 0, "", "Double chop", \
