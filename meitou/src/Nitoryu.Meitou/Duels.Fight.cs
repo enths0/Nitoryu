@@ -4,6 +4,7 @@ using Meitou.Data.Gameplay.Combat;
 using Meitou.Simulation;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Combat;
+using Meitou.Simulation.Dialogue;
 using Nitoryu.Api;
 using Nitoryu.Core;
 using MoveKind = Nitoryu.Core.MoveKind;
@@ -67,7 +68,7 @@ internal sealed partial class Duels
         if (blow.Outer is null && blow.Second && move?.Kind is (MoveKind.Twin or MoveKind.Finisher) && Flanker(world, blow, now) is >= 0 and var flanker)
         {
             away = true;
-            Traces.Write(world, () => $"split {a} {v} {flanker}");
+            if (Traces.On) Traces.Write(world, () => $"split {a} {v} {flanker}");
             _blow = blow;   // the flanker is no first enemy: it is not split again
             try { _combat.ApplyBlow(world, e with { Target = flanker }); }
             finally { _blow = null; }
@@ -103,7 +104,7 @@ internal sealed partial class Duels
         _blow = blow.Outer;
         Learn(world, blow);
         Remember(world, blow);
-        Traces.Write(world, () => $"blow {blow.Attacker} {blow.Victim} {blow.Sequence} {blow.Number} {(blow.Second ? "second" : "main")} {blow.Outcome}{(blow.Parried ? " parried" : "")} part {blow.Part}{(blow.ForcedPart >= 0 ? " scissor" : "")}");
+        if (Traces.On) Traces.Write(world, () => $"blow {blow.Attacker} {blow.Victim} {blow.Sequence} {blow.Number} {(blow.Second ? "second" : "main")} {blow.Outcome}{(blow.Parried ? " parried" : "")} part {blow.Part}{(blow.ForcedPart >= 0 ? " scissor" : "")}");
         if (blow.Echo && blow.A is { Dual: true } && world.Characters.Cold(blow.Victim)?.Medical?.Dead == false) _combat.ApplyBlow(world, e with { Amount = e.Amount + EchoSequence });
     }
 
@@ -170,7 +171,7 @@ internal sealed partial class Duels
         float block = DefenceFormulas.BlockChance(CombatSystem.DefenceRating(world, blow.Victim, cold, cold.Fighter!), _combat._write[blow.Attacker].AttackSkill, c);
         float chance = memory.GuardChance(O, new GuardAsk(v.Stance, v.Shape, facing < MathF.Cos(Math.Clamp(O.F(SettingId.GuardArcDeg), 0, 180) * MathF.PI / 180),
             blow.Series, foe != 0 && foe != attacker, block, c.BaseBlockChance), now);
-        Traces.Write(world, () => FormattableString.Invariant($"guard {blow.Victim} {blow.Attacker} chance {chance:0.000} block {block:0.0} facing {facing:0.00} series {blow.Series} foe {foe != 0} other {foe != 0 && foe != attacker}"));
+        if (Traces.On) Traces.Write(world, () => FormattableString.Invariant($"guard {blow.Victim} {blow.Attacker} chance {chance:0.000} block {block:0.0} facing {facing:0.00} series {blow.Series} foe {foe != 0} other {foe != 0 && foe != attacker}"));
         return chance > 0 && Roll(world, v.Key, Salt.Guard, blow) < chance;
     }
 
@@ -179,6 +180,8 @@ internal sealed partial class Duels
     {
         int a = blow.Attacker, v = blow.Victim, now = (int)world.Tick;
         var table = world.Characters;
+        var ac = table.Cold(a)!;
+        var dc = table.Cold(v)!;
         ref var attacker = ref _combat._write[a];
         ref var defender = ref _combat._write[v];
         if (attacker.AttackSeq == blow.Sequence % EchoSequence)
@@ -188,12 +191,18 @@ internal sealed partial class Duels
         }
         attacker.Parried++;
         defender.Blocks++;
+        defender.ReactCheckTick = now + 1;
         if (defender.TargetSlot == a && defender.TargetGeneration == table.Previous[a].Generation) defender.Engaged = false;
         _combat._alerted.Remove(a, table.IdOf(v));
         blow.Outcome = BlowOutcome.Blocked;
-        Patches.Client.BlockXp(_combat, world, a, v);
-        CombatSystem.Sound(world, SoundKind.Blocked, v, a, table.Previous[v].Position, unarmed: false, robot: false);
-        world.BlockSparks?.Enqueue(table.IdOf(v));
+        if (world.Players.Sparring.Opponent(a) != v) world.SystemOf<DialogueSystem>()?.TagEnemy(world, v, a);
+        float xpScale = Patches.Client.XpScale(world, a, v);
+        Patches.Client.BlockXp(_combat, world, a, v, xpScale);
+        bool isDodge = defender.ReactTech >= 0 && _rules.Techniques[defender.ReactTech].IsDodge;
+        bool parry = CombatSystem.IsParry(ac, dc, blow.Technique, blow.Number);
+        if (!isDodge) CombatSystem.Sound(world, SoundKind.Blocked, v, a, table.Previous[v].Position, unarmed: !parry, robot: false);
+        if (!isDodge && parry) world.BlockSparks?.Enqueue(table.IdOf(v));
+        Patches.Client.Punch(_combat, world, a, ac, dc, blow.Technique, blow.Number, 5, xpScale);
         if (!world.CombatDefenceObservers.Active) return;
         bool intended = v == attacker.TargetSlot && table.Previous[v].Generation == attacker.TargetGeneration;
         world.CombatDefenceObservers.Observe(world, new CombatDefence(world.Tick, table.IdOf(a), table.IdOf(v), blow.Sequence, blow.Number,
@@ -231,7 +240,7 @@ internal sealed partial class Duels
         if (v is { Dual: true }) Show(world, blow, v);
         if (v is { Dual: true } && !CharacterFacts.Down(world.Characters.Cold(blow.Victim)!))
         {
-            if (MemoryOf(v).Aimed(O, v.Stance, now)) Traces.Write(world, () => $"flow {blow.Victim}");
+            if (MemoryOf(v).Aimed(O, v.Stance, now) && Traces.On) Traces.Write(world, () => $"flow {blow.Victim}");
         }
         if (v is { Dual: true } && O.On(SettingId.SplitOn) && v.Stance.Rank >= O.I(SettingId.SplitMinTier)) MemoryOf(v).Attacked(attacker, now);
         if (!landed || !blow.Twin || a is not { Dual: true }) return;
@@ -271,12 +280,13 @@ internal sealed partial class Duels
     void Learn(World world, BlowNote blow)
     {
         bool reached = blow.Outcome is BlowOutcome.Hit or BlowOutcome.Blocked;
-        foreach (var (who, from, to, amount, ratio) in blow.Lessons ?? [])
-        {
-            // An exchange of the second blade teaches the second weapon's skill; one that missed stays the main one's.
-            if (reached) who.Stats!.Gain(to, amount * ratio, CharacterStats.XpCap, ExperienceSource.Other);
-            else who.Stats!.Gain(from, amount, CharacterStats.XpCap, ExperienceSource.Other);
-        }
+        if (blow.Lessons is { } lessons)
+            foreach (var (who, from, to, amount, ratio) in lessons)
+            {
+                // An exchange of the second blade teaches the second weapon's skill; one that missed stays the main one's.
+                if (reached) who.Stats!.Gain(to, amount * ratio, CharacterStats.XpCap, ExperienceSource.Other);
+                else who.Stats!.Gain(from, amount, CharacterStats.XpCap, ExperienceSource.Other);
+            }
         var lesson = blow.Outcome switch { BlowOutcome.Hit => Lesson.Hit, BlowOutcome.Blocked => Lesson.WasBlocked, _ => Lesson.Missed };
         if (blow.V is { Dual: true } v && reached) MemoryOf(v).Reached(Key(world, blow.Attacker), Now(world));
         if (blow.A is { Ours: true }) Teach(world, blow, blow.Attacker, blow.Victim, lesson);

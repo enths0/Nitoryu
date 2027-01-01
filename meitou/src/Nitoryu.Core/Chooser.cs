@@ -40,6 +40,31 @@ public sealed class PickMemory(int cooldowns)
         (Riposte, Quiet, CounterAt, ChainAt, Played) = (other.Riposte, other.Quiet, other.CounterAt, other.ChainAt, other.Played);
     }
 
+    /// <summary>How many values a memory with this many cooldowns gives in <see cref="Values"/> and <see cref="CopyValues"/>.</summary>
+    public static int ValueCountFor(int cooldowns) => cooldowns + 12;
+
+    /// <summary>How many values <see cref="Values"/> and <see cref="CopyValues"/> give.</summary>
+    public int ValueCount => ValueCountFor(_uses.Length);
+
+    /// <summary>The values of <see cref="Values"/> into a buffer of <see cref="ValueCount"/> places, without building a list.</summary>
+    public void CopyValues(Span<double> values)
+    {
+        _uses.AsSpan().CopyTo(values);
+        int at = _uses.Length;
+        values[at++] = LastDouble;
+        values[at++] = CrossArmed;
+        values[at++] = LastOwn;
+        values[at++] = (int)Carried;
+        values[at++] = CarriedAt;
+        values[at++] = Riposte;
+        values[at++] = Quiet;
+        values[at++] = CounterAt;
+        values[at++] = ChainAt;
+        values[at++] = Played.Rank;
+        values[at++] = Played.First;
+        values[at++] = Played.Second;
+    }
+
     /// <summary>For a hash of the world's state.</summary>
     public IEnumerable<double> Values() =>
         [.. _uses, LastDouble, CrossArmed, LastOwn, (int)Carried, CarriedAt, Riposte, Quiet, CounterAt, ChainAt, Played.Rank, Played.First, Played.Second];
@@ -140,8 +165,9 @@ public sealed class Chooser(Options options, StanceRules rules, MoveBook book, P
 
         if (trigger)
         {
-            foreach (var move in book.Finishers)
+            for (int i = 0; i < book.Finishers.Count; i++)
             {
+                var move = book.Finishers[i];
                 if (!Finisher(ask, game, ref draws, memory, move)) continue;
                 memory.CrossArmed = double.NegativeInfinity;
                 return new(move.Technique);
@@ -392,8 +418,9 @@ public sealed class Chooser(Options options, StanceRules rules, MoveBook book, P
         if (special && !walkIn)
         {
             float priority = float.NegativeInfinity;
-            foreach (var move in book.Openers)
+            for (int i = 0; i < book.Openers.Count; i++)
             {
+                var move = book.Openers[i];
                 bool open = Up(move, ask, memory) && ask.Gap > move.MaxGap && game.Usable(move.Technique) && (!move.Echo || DoubleReady(ask, memory));
                 if (!open || move.Priority < priority) continue;
                 (priority, window) = (move.Priority, Math.Max(window ?? 0, move.MaxGap));
@@ -401,8 +428,11 @@ public sealed class Chooser(Options options, StanceRules rules, MoveBook book, P
         }
         if (walkIn)
         {
-            foreach (var move in book.All)
+            for (int i = 0; i < book.All.Count; i++)
+            {
+                var move = book.All[i];
                 if (!move.Special && move.ClipOn && game.Usable(move.Technique)) walk = Math.Max(walk ?? 0, move.Distance);
+            }
         }
         return new(pick, window, walk);
     }

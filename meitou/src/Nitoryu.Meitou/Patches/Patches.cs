@@ -29,7 +29,13 @@ internal static class Patches
     // The JIT can build a small method into its caller, and a patch of it is then never asked: what ran at least once is shown by nitoryu-status.
     static readonly SortedDictionary<string, bool> Ran = [];
 
-    internal static string Report => string.Join(", ", Ran.Select(p => $"{p.Key} {(p.Value ? "ran" : "not yet")}"));
+    internal static string Report
+    {
+        get
+        {
+            lock (Ran) return string.Join(", ", Ran.Select(p => $"{p.Key} {(p.Value ? "ran" : "not yet")}"));
+        }
+    }
 
     internal static Duels? Of(World world)
     {
@@ -239,6 +245,7 @@ internal static class ApplyBlow
             if (Patches.Break == "blow" && world.Tick > 200) throw new InvalidOperationException("a test");
             var blow = duels.Arrive(world, e, out bool away);
             __state = (duels, blow);
+            if (away) Duels._current = null;
             return !away;
         }
         catch (Exception error)
@@ -255,6 +262,10 @@ internal static class ApplyBlow
             if (__state is { Duels: { } duels, Blow: { } blow }) duels.Done(world, e, blow);
         }
         catch (Exception error) { Patches.Failed(nameof(ApplyBlow), error); }
+        finally
+        {
+            Duels._current = null;
+        }
     }
 }
 

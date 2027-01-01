@@ -20,10 +20,23 @@ internal sealed class StatsPage : IUiExtension
     readonly Rules _rules;
     readonly Look _look;
     ModSkill? _skill;
+    Options? _iniOf;
+    bool _rankColours, _rankInTitle;
 
     internal StatsPage(Rules rules, Look look) => (_rules, _look) = (rules, look);
 
     Options O => _rules.Options;
+
+    void RefreshIni()
+    {
+        var o = O;
+        if (ReferenceEquals(_iniOf, o)) return;
+        _iniOf = o;
+        _rankColours = o.Ini.On("Stats", "rank_colours");
+        _rankInTitle = o.Ini.On("Stats", "rank_in_title", false);
+    }
+
+    bool RankInTitle { get { RefreshIni(); return _rankInTitle; } }
 
     public string Id => "nitoryu.stats";
 
@@ -111,9 +124,9 @@ internal sealed class StatsPage : IUiExtension
 
     static string Whole(float value) => MathF.Floor(value + 0.0001f).ToString("0", CultureInfo.InvariantCulture);
 
-    string Colour(int rank) => Coloured && O.Ini.On("Stats", "rank_colours") ? RankColours[Math.Clamp(rank, 0, 5)] : "";
+    string Colour(int rank) { RefreshIni(); return Coloured && _rankColours ? RankColours[Math.Clamp(rank, 0, 5)] : ""; }
 
-    string End => Coloured && O.Ini.On("Stats", "rank_colours") ? Head : "";
+    string End { get { RefreshIni(); return Coloured && _rankColours ? Head : ""; } }
 
     string RankName(int rank) => T[$"stats.rank{rank}"] is { Length: > 0 } name ? name : $"{T["stats.tier"]} {rank}";
 
@@ -144,7 +157,16 @@ internal sealed class StatsPage : IUiExtension
         return string.Join('\n', text);
     }
 
-    int Index => _skill is null ? -1 : ModSkills.All.ToList().FindIndex(s => s.Id == _skill.Id);
+    int Index
+    {
+        get
+        {
+            if (_skill is null) return -1;
+            var all = ModSkills.All;
+            for (int i = 0; i < all.Count; i++) if (all[i].Id == _skill.Id) return i;
+            return -1;
+        }
+    }
 
     // The faithful interface's own row: what load and armour take away in red, and the rank in the window's title.
     public void Register(UiRegistration registration)
@@ -157,7 +179,7 @@ internal sealed class StatsPage : IUiExtension
         });
         registration.AddScreenOverrides("stats", "stat-affected-*", context => context.Widget is { } line && line.Caption.StartsWith("-" + More, StringComparison.Ordinal)
             ? new() { Caption = line.Caption[1..] } : null);
-        registration.AddScreenOverrides("stats", "*", context => O.Ini.On("Stats", "rank_in_title", false) && Shown is { Paired: true, Stance.Rank: >= 1 } sheet
+        registration.AddScreenOverrides("stats", "*", context => RankInTitle && Shown is { Paired: true, Stance.Rank: >= 1 } sheet
             && context.Widget is { } widget && widget.Caption.Length > 0 && context.Character is { } c && string.Equals(widget.Caption, c.Name, StringComparison.OrdinalIgnoreCase)
             ? new() { Caption = $"{widget.Caption} {Colour(sheet.Stance.Rank)}{RankName(sheet.Stance.Rank)}" } : null);
     }
@@ -198,7 +220,7 @@ internal sealed class StatsPage : IUiExtension
         }
 
         public int Count => Now.Count;
-        public string this[int index] => _lines.Count > index ? _lines[index] : "";
+        public string this[int index] { get { var lines = Now; return (uint)index < (uint)lines.Count ? lines[index] : ""; } }
         public IEnumerator<string> GetEnumerator() => Now.GetEnumerator();
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }

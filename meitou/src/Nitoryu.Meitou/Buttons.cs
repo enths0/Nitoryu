@@ -20,6 +20,23 @@ internal sealed class Buttons(Rules rules, Look look) : IUiExtension
     readonly Dictionary<string, Action> _presses = [];
     // By the window: where its slot was when the buttons were put there.
     readonly Dictionary<string, UiRect> _slots = [];
+    Options? _iniOf;
+    bool _tips, _toggle, _any;
+    int _size = 22;
+
+    Options O => rules.Options;
+
+    void RefreshIni()
+    {
+        var o = O;
+        if (ReferenceEquals(_iniOf, o)) return;
+        _iniOf = o;
+        var ini = o.Ini;
+        _tips = ini.On("UI", "button_tips");
+        _toggle = ini.On("UI", "toggle_button");
+        _any = ini.On("UI", "any_weapon_button");
+        _size = (int)(ini.Number("UI", "button_size") ?? 22) is >= 12 and <= 64 and var size ? size : 22;
+    }
 
     public string Id => "nitoryu.buttons";
 
@@ -36,14 +53,14 @@ internal sealed class Buttons(Rules rules, Look look) : IUiExtension
                 _asked = (c.Id, context.Tick);
                 return null;
             }
-            var ini = rules.Options.Ini;
-            int size = Size;
+            RefreshIni();
+            int size = _size;
             var root = new UiNode("nitoryu-buttons") { Pickable = false };
             void Add(string id, StanceSwitch which, int place, string picture, string tip)
             {
                 string who = $"{which} {c.Id.Slot} {c.Id.Generation}";
                 _presses[who] = () => context.Enqueue(new StanceCommand([c.Id], which, which == StanceSwitch.Dual ? !sheet.On : !sheet.Any) { Tick = context.Tick });
-                string text = ini.On("UI", "button_tips") ? look.Texts[tip].Replace("\\n", "\n") : "";
+                string text = _tips ? look.Tip(tip) : "";
                 var button = new UiNode(id, UiNodeKind.Button)
                 {
                     Placement = new(size, size, Right: place * (size + 2)), Style = style, Action = press, Argument = who, Tooltip = text,
@@ -51,8 +68,8 @@ internal sealed class Buttons(Rules rules, Look look) : IUiExtension
                 button.Children.Add(new UiNode(id + "-icon", UiNodeKind.Image) { Placement = new(size - 4, size - 4, 2, 2), Image = look.Picture(picture), Tooltip = text });
                 root.Children.Add(button);
             }
-            if (ini.On("UI", "toggle_button") && (sheet.Paired || !sheet.On)) Add("nitoryu-dual", StanceSwitch.Dual, 0, sheet.On ? "two_blades" : "one_blade", "tip.stance_button");
-            if (ini.On("UI", "any_weapon_button") && (sheet.Any || sheet.NeedsAny))
+            if (_toggle && (sheet.Paired || !sheet.On)) Add("nitoryu-dual", StanceSwitch.Dual, 0, sheet.On ? "two_blades" : "one_blade", "tip.stance_button");
+            if (_any && (sheet.Any || sheet.NeedsAny))
                 Add("nitoryu-any", StanceSwitch.AnyWeapon, 1, sheet.Any ? "any_weapon" : "any_weapon_off", "tip.any_weapon_button");
             if (root.Children.Count == 0) return null;
             _slots[context.Screen] = context.Anchor;
@@ -60,7 +77,7 @@ internal sealed class Buttons(Rules rules, Look look) : IUiExtension
         });
     }
 
-    int Size => (int)(rules.Options.Ini.Number("UI", "button_size") ?? 22) is >= 12 and <= 64 and var size ? size : 22;
+    int Size { get { RefreshIni(); return _size; } }
 
     /// <summary>
     /// A mod that lays the finished window out again (NUE) moves the slot away from the buttons: they go after it, and away with it. In a slot it made

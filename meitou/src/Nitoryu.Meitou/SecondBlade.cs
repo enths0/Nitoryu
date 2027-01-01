@@ -26,12 +26,32 @@ internal static class SecondBlade
     static readonly ConcurrentDictionary<long, FighterView> Shown = new();
     static long _epoch = -1;
 
+    // One lookup of the snapshot's fighters for all the drawn characters of a frame.
+    static WorldSnapshot? _snapshot;
+    static FightersView? _snapshotFighters;
+    static readonly Lock SnapshotGate = new();
+
+    static FightersView? Fighters(GameHost host)
+    {
+        var snapshot = host.Session.CurrentSnapshot;
+        if (ReferenceEquals(Volatile.Read(ref _snapshot), snapshot)) return Volatile.Read(ref _snapshotFighters);
+        lock (SnapshotGate)
+        {
+            if (!ReferenceEquals(_snapshot, snapshot))
+            {
+                _snapshotFighters = snapshot.Extra<FightersView>();
+                Volatile.Write(ref _snapshot, snapshot);
+            }
+            return _snapshotFighters;
+        }
+    }
+
     /// <summary>The fighter drawn with this key, null when no second blade is drawn on it.</summary>
-    internal static FighterView? Of(long key) => Shown.GetValueOrDefault(key & ~OtherInstances);
+    internal static FighterView? Of(long key) => Shown.IsEmpty ? null : Shown.GetValueOrDefault(key & ~OtherInstances);
 
     /// <summary>Whether <see cref="Add"/> may make or change something for this one, so that it must not run beside others. Any thread.</summary>
     internal static bool Makes(GameHost host, CharacterSnapshot c) =>
-        host.Session.CurrentSnapshot.Extra<FightersView>()?.Fighters.ContainsKey(c.Id) == true || Shown.ContainsKey(host.Characters.DrawKey(c.Id));
+        Fighters(host)?.Fighters.ContainsKey(c.Id) == true || !Shown.IsEmpty && Shown.ContainsKey(host.Characters.DrawKey(c.Id));
 
     internal static CharacterAppearance Add(GameHost host, CharacterSnapshot c, CharacterAppearance plain, ref CharacterAppearance? hidden)
     {
@@ -43,7 +63,7 @@ internal static class SecondBlade
             Shown.Clear();
             BladePose.Forget();
         }
-        var view = !Duels.Stopped && BladePose.ShowsBlade ? host.Session.CurrentSnapshot.Extra<FightersView>()?.Fighters.GetValueOrDefault(c.Id) : null;
+        var view = !Duels.Stopped && BladePose.ShowsBlade ? Fighters(host)?.Fighters.GetValueOrDefault(c.Id) : null;
         if (view is null || host.ActiveCharacters is not { } renderer) return Plain(key, plain);
         var made = view.Left ? MadeLeft : Made[(int)view.Second];
         if (!made.TryGetValue(plain, out var looks))
@@ -62,14 +82,15 @@ internal static class SecondBlade
         }
         if (!renderer.IsPrepared(usual)) return Plain(key, plain);
         // The game puts the weapon away a tick before the stance knows of it: the blades stay in the hands that long.
-        bool leaving = view.Dual && !c.WeaponDrawn && view.Blades == BladesShown.Usual && Shown.ContainsKey(key & ~OtherInstances);
-        if (view.Posed && (leaving || (view.Dual || view.Left ? c.WeaponDrawn && !c.RangedDrawn : !c.WeaponDrawn))) Shown[key] = view;
-        else return Plain(key, usual);
+        bool leaving = view.Dual && !c.WeaponDrawn && view.Blades == BladesShown.Usual && !Shown.IsEmpty && Shown.ContainsKey(key & ~OtherInstances);
+        if (!view.Posed || !(leaving || (view.Dual || view.Left ? c.WeaponDrawn && !c.RangedDrawn : !c.WeaponDrawn))) return Plain(key, usual);
+        if (Shown.IsEmpty || !Shown.TryGetValue(key, out var shown) || !Equals(shown, view)) Shown[key] = view;
         return looks.By[(int)(leaving ? BladesShown.InHands : view.Blades)] is { } now && renderer.IsPrepared(now) ? now : usual;
     }
 
     static CharacterAppearance Plain(long key, CharacterAppearance look)
     {
+        if (Shown.IsEmpty) return look;
         if (Shown.TryRemove(key, out _)) BladePose.Forget(key);
         return look;
     }

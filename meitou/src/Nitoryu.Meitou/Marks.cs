@@ -47,14 +47,19 @@ internal sealed class Marks(Rules rules, Look look) : IUiExtension
         _heads.Clear();
         if (!On(Heads) || look.View is not { Marks.Count: > 0 } view || !frame.UiVisible) return;
         int scope = O.I(SettingId.HudMarks);
-        var selected = frame.Selected;
+        var selected = look.Selected;
+        var characters = frame.Snapshot.Characters;
         _mine.Clear();
-        foreach (var c in frame.Snapshot.Characters)
+        for (int i = 0; i < characters.Count; i++)
+        {
+            var c = characters[i];
             if (look.Mine(c) && (scope == 2 || selected.Contains(c.Id))) _mine.Add(c.Id);
+        }
         bool Mine(CharacterId id) => scope >= 3 || _mine.Contains(id);
         var size = frame.ScreenSize;
-        foreach (var c in frame.Snapshot.Characters)
+        for (int i = 0; i < characters.Count; i++)
         {
+            var c = characters[i];
             if (!view.Marks.TryGetValue(c.Id, out var mark)) continue;
             bool mine = Mine(c.Id), icons = mine && (Flow(mark) || Chain(mark));
             bool pips = O.On(SettingId.HudPressure) && mark.Stacks > 0 && (mine || Mine(mark.By));
@@ -81,11 +86,11 @@ internal sealed class Marks(Rules rules, Look look) : IUiExtension
             float left = x - (shown * (size + 2) - 2) / 2f, top = y - size - 5;
             if (icons && Flow(mark))
             {
-                Picture(root, id + "-flow", "flow", left, top, size, size, "flow");
-                Picture(root, id + "-bar", "bar", left, top + size + 2, MathF.Round(size * mark.Flow), 3, "flow");
+                Picture(root, id + "-flow", "flow", left, top, size, size, "tip.flow");
+                Picture(root, id + "-bar", "bar", left, top + size + 2, MathF.Round(size * mark.Flow), 3, "tip.flow");
                 left += size + 2;
             }
-            if (icons && Chain(mark)) Picture(root, id + "-mugen", "mugen", left, top, size, size, "mugen");
+            if (icons && Chain(mark)) Picture(root, id + "-mugen", "mugen", left, top, size, size, "tip.mugen");
             if (pips) Row(root, id, mark.Stacks, Math.Min(mark.Stacks, MostPips), x, (shown > 0 ? y - size - 7 : y) - pip, pip, 2);
         }
         return root;
@@ -112,10 +117,10 @@ internal sealed class Marks(Rules rules, Look look) : IUiExtension
         float icon = MathF.Max(12, MathF.Floor(width / 3)), pip = MathF.Max(6, MathF.Floor(width / 7));
         if (Flow(mark))
         {
-            Picture(root, id + "-flow", "flow", x + pad, y + pad, icon, icon, "flow");
-            Picture(root, id + "-bar", "bar", x + pad, y + pad + icon, MathF.Round(icon * mark.Flow), bar, "flow");
+            Picture(root, id + "-flow", "flow", x + pad, y + pad, icon, icon, "tip.flow");
+            Picture(root, id + "-bar", "bar", x + pad, y + pad + icon, MathF.Round(icon * mark.Flow), bar, "tip.flow");
         }
-        if (Chain(mark)) Picture(root, id + "-mugen", "mugen", x + width - icon - pad, y + pad, icon, icon, "mugen");
+        if (Chain(mark)) Picture(root, id + "-mugen", "mugen", x + width - icon - pad, y + pad, icon, icon, "tip.mugen");
         if (mark.Held > 0 && O.On(SettingId.HudPressure)) Row(root, id, mark.Held, Math.Min(mark.Held, PortraitPips), x + width / 2, y + pad + icon + bar + pad, pip, 1);
     }
 
@@ -123,7 +128,7 @@ internal sealed class Marks(Rules rules, Look look) : IUiExtension
     {
         string picture = stacks >= FightMemory.MostStacks(O) ? "pip_full" : "pip";
         float left = centre - (count * (pip + gap) - gap) / 2;
-        for (int i = 0; i < count; i++) Picture(root, $"{id}-pip{i}", picture, left + i * (pip + gap), top, pip, pip, "pressure");
+        for (int i = 0; i < count; i++) Picture(root, $"{id}-pip{i}", picture, left + i * (pip + gap), top, pip, pip, "tip.pressure");
     }
 
     void Picture(UiNode root, string id, string picture, float x, float y, float width, float height, string tip)
@@ -131,8 +136,8 @@ internal sealed class Marks(Rules rules, Look look) : IUiExtension
         if (width <= 0) return;
         root.Children.Add(new UiNode(id, UiNodeKind.Image)
         {
-            Placement = new(width, height, x, y), Image = look.Picture("mark_" + picture),
-            Tooltip = O.On(SettingId.HudTips) ? look.Texts["tip." + tip].Replace("\\n", "\n") : "",
+            Placement = new(width, height, x, y), Image = look.MarkPicture(picture),
+            Tooltip = O.On(SettingId.HudTips) ? look.Tip(tip) : "",
         });
     }
 }
@@ -145,6 +150,11 @@ internal sealed class Look(string folder, Texts texts)
     internal IReadOnlyDictionary<CharacterId, Sheet>? Sheets { get; private set; }
     internal bool Paused { get; private set; }
     Meitou.Game.PlayerInterface? _viewer;
+    readonly Dictionary<string, string> _pictures = [];
+    readonly Dictionary<string, string> _markPictures = [];
+    readonly Dictionary<string, string> _tips = [];
+    WorldSnapshot? _selectedFor;
+    internal IReadOnlyList<CharacterId> Selected { get; private set; } = [];
 
     /// <summary>One of the characters of whoever sits here; on a server other players may have their own.</summary>
     internal bool Mine(CharacterSnapshot c) => _viewer?.IsViewers(c) ?? c.IsPlayer;
@@ -157,14 +167,22 @@ internal sealed class Look(string folder, Texts texts)
         : FormattableString.Invariant($"{(s.On ? "on" : "off")}{(s.Any ? " any" : "")}{(s.Paired ? " pair" : "")} path {s.Stance.Path:0.0} rank {s.Stance.Rank} dual wielding {s.Stance.Effective:0.0}")))
         .Append($"seen: {View?.Fighters.Count ?? 0} fighters, {View?.Marks.Count ?? 0} marks; patches: {Patches.Patches.Report}"));
 
-    internal string Picture(string name) => Path.Combine(folder, $"Nitoryu_{name}.png");
+    internal string Picture(string name) => _pictures.TryGetValue(name, out var path) ? path : _pictures[name] = Path.Combine(folder, $"Nitoryu_{name}.png");
+    internal string MarkPicture(string name) => _markPictures.TryGetValue(name, out var path) ? path : _markPictures[name] = Picture("mark_" + name);
+    internal string Tip(string key) => _tips.TryGetValue(key, out var text) ? text : _tips[key] = texts[key].Replace("\\n", "\n");
 
     internal void Frame(ModFrame frame)
     {
-        View = Duels.Stopped ? null : frame.Snapshot.Extra<FightersView>();
-        Sheets = Duels.Stopped ? null : frame.Snapshot.Extra<SheetsView>()?.Sheets;
+        var snapshot = frame.Snapshot;
+        if (!ReferenceEquals(snapshot, _selectedFor))
+        {
+            _selectedFor = snapshot;
+            Selected = frame.Selected;
+        }
+        View = Duels.Stopped ? null : snapshot.Extra<FightersView>();
+        Sheets = Duels.Stopped ? null : snapshot.Extra<SheetsView>()?.Sheets;
         (_viewer, Paused) = (frame.Ui, frame.Paused);
-        Shown = frame.Selected.Count > 0 ? frame.Selected[0] : null;
+        Shown = Selected.Count > 0 ? Selected[0] : null;
         Mode = frame.Ui.UiMode;
     }
 }

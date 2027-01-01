@@ -23,7 +23,7 @@ internal sealed partial class Duels
             d.LeftHanded = _rules.Left.Enough(d.LeftSkill);
             if (d.LeftHanded && d.Drawn && Left(fighter.Weapon) is { } blade) (d.FightsLeft, d.LeftBlade) = (true, blade);
         }
-        if (before != d.FightsLeft) Traces.Write(world, () => "left " + Describe(d.Id));
+        if (before != d.FightsLeft && Traces.On) Traces.Write(world, () => "left " + Describe(d.Id));
     }
 
     Blade? Left(WeaponInstance? weapon) =>
@@ -63,7 +63,7 @@ internal sealed partial class Duels
         d.Drilled = 0;
         if (!(next > level) || !float.IsFinite(next)) return;
         Keep(world, d.Id, cold.Stats!, next);
-        if ((int)next != (int)level) Traces.Write(world, () => FormattableString.Invariant($"drill {d.Id.Slot} {level:0.00} {next:0.00} of {d.DrillCap}"));
+        if ((int)next != (int)level && Traces.On) Traces.Write(world, () => FormattableString.Invariant($"drill {d.Id.Slot} {level:0.00} {next:0.00} of {d.DrillCap}"));
     }
 
     // Two weapons the rules let into a pair, drawn or not.
