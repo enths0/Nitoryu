@@ -26,24 +26,15 @@ internal static class SecondBlade
     static readonly ConcurrentDictionary<long, FighterView> Shown = new();
     static long _epoch = -1;
 
-    // One lookup of the snapshot's fighters for all the drawn characters of a frame.
-    static WorldSnapshot? _snapshot;
-    static FightersView? _snapshotFighters;
-    static readonly Lock SnapshotGate = new();
+    // Cache the snapshot's fighters without strongly retaining old snapshots or views.
+    sealed class SnapshotFighters(FightersView? value) { internal readonly FightersView? Value = value; }
+    static readonly ConditionalWeakTable<WorldSnapshot, SnapshotFighters> FightersBySnapshot = new();
 
     static FightersView? Fighters(GameHost host)
     {
         var snapshot = host.Session.CurrentSnapshot;
-        if (ReferenceEquals(Volatile.Read(ref _snapshot), snapshot)) return Volatile.Read(ref _snapshotFighters);
-        lock (SnapshotGate)
-        {
-            if (!ReferenceEquals(_snapshot, snapshot))
-            {
-                _snapshotFighters = snapshot.Extra<FightersView>();
-                Volatile.Write(ref _snapshot, snapshot);
-            }
-            return _snapshotFighters;
-        }
+        if (FightersBySnapshot.TryGetValue(snapshot, out var cached)) return cached.Value;
+        return FightersBySnapshot.GetValue(snapshot, static s => new(s.Extra<FightersView>())).Value;
     }
 
     /// <summary>The fighter drawn with this key, null when no second blade is drawn on it.</summary>

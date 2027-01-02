@@ -234,9 +234,10 @@ internal static class ApplyBlow
 {
     static bool _ran;
 
-    static bool Prefix(World world, in Effect e, out (Duels? Duels, Duels.BlowNote? Blow) __state)
+    static bool Prefix(World world, in Effect e, out (Duels? Previous, Duels? Duels, Duels.BlowNote? Blow) __state)
     {
-        __state = default;
+        var previous = Duels._current;
+        __state = (previous, null, null);
         try
         {
             if (Patches.Of(world) is not { } duels) return true;
@@ -244,18 +245,19 @@ internal static class ApplyBlow
             Duels._current = duels;
             if (Patches.Break == "blow" && world.Tick > 200) throw new InvalidOperationException("a test");
             var blow = duels.Arrive(world, e, out bool away);
-            __state = (duels, blow);
-            if (away) Duels._current = null;
+            __state = (previous, duels, blow);
+            if (away) Duels._current = previous;
             return !away;
         }
         catch (Exception error)
         {
+            Duels._current = previous;
             Patches.Failed(nameof(ApplyBlow), error);
             return true;
         }
     }
 
-    static void Postfix(World world, in Effect e, (Duels? Duels, Duels.BlowNote? Blow) __state)
+    static void Postfix(World world, in Effect e, (Duels? Previous, Duels? Duels, Duels.BlowNote? Blow) __state)
     {
         try
         {
@@ -264,7 +266,7 @@ internal static class ApplyBlow
         catch (Exception error) { Patches.Failed(nameof(ApplyBlow), error); }
         finally
         {
-            Duels._current = null;
+            Duels._current = __state.Previous;
         }
     }
 }

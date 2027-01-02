@@ -153,7 +153,6 @@ internal sealed class Look(string folder, Texts texts)
     readonly Dictionary<string, string> _pictures = [];
     readonly Dictionary<string, string> _markPictures = [];
     readonly Dictionary<string, string> _tips = [];
-    WorldSnapshot? _selectedFor;
     internal IReadOnlyList<CharacterId> Selected { get; private set; } = [];
 
     /// <summary>One of the characters of whoever sits here; on a server other players may have their own.</summary>
@@ -174,11 +173,7 @@ internal sealed class Look(string folder, Texts texts)
     internal void Frame(ModFrame frame)
     {
         var snapshot = frame.Snapshot;
-        if (!ReferenceEquals(snapshot, _selectedFor))
-        {
-            _selectedFor = snapshot;
-            Selected = frame.Selected;
-        }
+        Selected = frame.Selected;
         View = Duels.Stopped ? null : snapshot.Extra<FightersView>();
         Sheets = Duels.Stopped ? null : snapshot.Extra<SheetsView>()?.Sheets;
         (_viewer, Paused) = (frame.Ui, frame.Paused);
