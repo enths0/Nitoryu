@@ -42,6 +42,9 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
     Chooser _chooser;
     bool _checked, _left;
     long _tick = -1;
+    (bool Skill, float Value)? _testPlayer, _testNpc;
+    bool _forceTier, _rankUpMessage;
+    Options? _settledFor;
 
     internal Duels(Rules rules, SystemBuildContext build)
     {
@@ -60,9 +63,17 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
         _foreignCounts = O.Text(SettingId.ForeignMode).Trim() is not ("off" or "0");
         _seedShare = O.F(SettingId.AmbSeed);
         _rules.Addons.Open = O.On(SettingId.Addons);
+        _testPlayer = TestRule("ambidexterity");
+        _testNpc = TestRule("npc_ambidexterity");
+        _forceTier = O.Ini.Number("Test", "force_tier") is not null;
+        _rankUpMessage = O.Ini.On("Stats", "rank_up_message");
+        _settledFor = O;
     }
 
     Options O => _rules.Options;
+
+    (bool Skill, float Value)? TestRule(string key) =>
+        O.Ini.Text("Test", key)?.Trim() == "skill" ? (true, 0) : O.Ini.Number("Test", key) is >= 0 and var set ? (false, (float)set) : null;
 
     /// <summary>Game milliseconds for everything that waits or fades. A server under load makes its ticks twice as long while the world runs
     /// (docs/dedicated-server.md "Slowshift"), so the time before the last change is kept apart: a plain Tick * TickSeconds would jump.</summary>
@@ -76,7 +87,7 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
         if (_step == world.TickSeconds) return;
         if (_step != 0) (_past, _since, _before) = (Now(world), world.Tick, _step);
         _step = world.TickSeconds;
-        Traces.Write(world, () => FormattableString.Invariant($"clock {Now(world):0} {_step * 1000:0.0}"));
+        if (Traces.On) Traces.Write(world, () => FormattableString.Invariant($"clock {Now(world):0} {_step * 1000:0.0}"));
     }
 
     double _past;
@@ -95,6 +106,11 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
         if (!_checked) FirstTick(world);
         _tick = world.Tick;
         Wind(world);
+        if (!ReferenceEquals(_settledFor, O))
+        {
+            Settle();
+            foreach (var d in _duelists) if (d is not null) d.Read = null;
+        }
         if (Stopped)
         {
             if (!_left) Leave(world);
@@ -102,10 +118,14 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
         }
         var table = world.Characters;
         if (_duelists.Length < table.HighWater) Array.Resize(ref _duelists, Math.Max(table.HighWater, _duelists.Length * 2));
+        SettingsCommand? set = null;
         foreach (var command in commands)
+        {
             if (command is StanceCommand stance) Turn(world, stance);
+            else if (command is SettingsCommand settings) set = settings;
+        }
         // A dragged slider sends many: the last one says it all.
-        if (commands.OfType<SettingsCommand>().LastOrDefault() is { } set && _rules.Take(set.Changes))
+        if (set is not null && _rules.Take(set.Changes))
         {
             Settle();
             foreach (var d in _duelists) if (d is not null) d.Read = null;
@@ -120,13 +140,14 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
                 continue;
             }
             var id = table.IdOf(i);
-            if (!table.TryResolveNext(id, out _)) continue;   // made in this tick, or a player's fighter that a server took out of the world
             var d = _duelists[i];
-            if (d is null || d.Id != id)
+            if (d is not null && d.Id != id)
             {
                 Forget(d);
-                _duelists[i] = d = Meet(world, id);
+                _duelists[i] = d = null;
             }
+            if (!table.TryResolveNext(id, out _)) continue;   // made in this tick, or a player's fighter that a server took out of the world
+            if (d is null) _duelists[i] = d = Meet(world, id);
             if (d.Played.First >= 0) Count(d);
             if (d.Drilled > 0) Drill(world, d, cold);
             bool drawn = Drawn(cold, fighter);
@@ -173,6 +194,7 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
         for (int i = 0; i < Math.Min(_duelists.Length, world.Characters.HighWater); i++)
             if (_duelists[i] is not null) world.Characters.Cold(i)?.Stats?.Modifiers.RemoveAll(Modifier);
         Array.Clear(_duelists);
+        if (Last is { } last && ReferenceEquals(last, this)) _last = null;
         if (_why is not null) world.Post(_rules.Texts.Stopped);
     }
 
@@ -187,7 +209,7 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
         {
             if (!world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot) is not { IsPlayer: true } || !(alone || world.Players.Orders(world.Characters, seat, id)) || Of(id) is not { } d)
             {
-                Traces.Write(world, () => $"refused {command.Seat} {id.Slot}");
+                if (Traces.On) Traces.Write(world, () => $"refused {command.Seat} {id.Slot}");
                 continue;
             }
             if (command.Switch == StanceSwitch.Dual) d.Off = !command.On;
@@ -197,7 +219,7 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
             // An untouched switch leaves no key, as in the original.
             if (set || world.SaveFields.Float(id, Saved, key) is not null) world.SaveFields.SetFloat(id, Saved, key, set ? 1 : 0);
             d.Read = null;
-            Traces.Write(world, () => $"switched {command.Seat} {id.Slot} {command.Switch} {command.On}");
+            if (Traces.On) Traces.Write(world, () => $"switched {command.Seat} {id.Slot} {command.Switch} {command.On}");
         }
     }
 
@@ -224,7 +246,7 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
         if (fields.Float(id, Saved, LevelKey) is >= 0 and < float.PositiveInfinity and var level) _rules.Skill.Set(cold.Stats!, level);
         else if (cold.Stats!.ModSkillsOrNull?.Get(_rules.Skill.Id) is { } port) fields.SetFloat(id, Saved, LevelKey, port);
         cold.Stats!.Modifiers.RemoveAll(Modifier);
-        if (fields.Float(id, Saved, LevelKey) is not null || fields.Float(id, Saved, PortsKey) is not null)
+        if ((fields.Float(id, Saved, LevelKey) is not null || fields.Float(id, Saved, PortsKey) is not null) && Traces.On)
             Traces.Write(world, () => FormattableString.Invariant($"met {id.Slot} {fields.Float(id, Saved, LevelKey) ?? -1} {fields.Float(id, Saved, OffKey) ?? -1} {fields.Float(id, Saved, AnyKey) ?? -1} {fields.Float(id, Saved, RankKey) ?? -1} {cold.Stats.ModSkillsOrNull?.Get(_rules.Skill.Id) ?? -1}"));
         return new Duelist
         {
@@ -251,12 +273,12 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
     }
 
     // [Test] in the ini: a Dual Wielding that is counted but never kept. "skill": the best weapon skill of a pair.
-    float? Tested(CharacterCold cold)
+    float? Tested(CharacterCold cold) => (cold.IsPlayer ? _testPlayer : _testNpc) switch
     {
-        string key = cold.IsPlayer ? "ambidexterity" : "npc_ambidexterity";
-        if (O.Ini.Text("Test", key)?.Trim() == "skill") return BestSkill(cold.Stats!);
-        return O.Ini.Number("Test", key) is >= 0 and var set ? (float)set : null;
-    }
+        { Skill: true } => BestSkill(cold.Stats!),
+        { Value: var set } => set,
+        _ => null,
+    };
 
     void Keep(World world, CharacterId id, CharacterStats stats, float level)
     {
@@ -310,7 +332,7 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
         d.Stance = Stand(world, slot, d, cold, fighter);
         GoLeft(world, d, cold, fighter);
         Lean(world, slot, d, cold);
-        if (d.Stance.Reason != before) Traces.Write(world, () => "stance " + Describe(d.Id));
+        if (d.Stance.Reason != before && Traces.On) Traces.Write(world, () => "stance " + Describe(d.Id));
         if (d.Memory is { } memory && CharacterFacts.Down(cold)) memory.EndFlow(Now(world));
         if (d.Dual && cold.IsPlayer) NoteRank(world, d, cold);
         d.Sheet = cold.IsPlayer ? Read(world, slot, d, cold, fighter) : null;
@@ -374,11 +396,11 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
     void NoteRank(World world, Duelist d, CharacterCold cold)
     {
         int rank = d.Stance.Rank;
-        if (O.Ini.Number("Test", "force_tier") is not null || d.RankSeen >= rank) return;
+        if (_forceTier || d.RankSeen >= rank) return;
         bool news = d.RankSeen is not null;   // the first sight of an old character is no news
         d.RankSeen = rank;
         world.SaveFields.SetFloat(d.Id, Saved, RankKey, rank);
-        if (!news || !O.Ini.On("Stats", "rank_up_message") || world.Players.Played(cold.Faction) is not { } played) return;
+        if (!news || !_rankUpMessage || world.Players.Played(cold.Faction) is not { } played) return;
         var t = _rules.Texts;
         string Fill(string text) => text.Replace("{who}", cold.Name).Replace("{rank}", t[$"stats.rank{rank}"]).Replace("{opens}", t[$"stats.rank{rank}_opens"]);
         if (t[$"stats.rank{rank}"].Length > 0) world.Systems.OfType<DialogueSystem>().FirstOrDefault()?.Say(world, d.Id, t[$"stats.rank{rank}"] + ".");
@@ -386,14 +408,15 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
         {
             if (line.Length == 0) continue;
             world.Post(played, Fill(line));
-            Traces.Write(world, () => "message " + Fill(line));
+            if (Traces.On) Traces.Write(world, () => "message " + Fill(line));
         }
     }
 
-    internal static string Status(ConsoleCommandContext context) => _last is { } duels
+    internal static string Status(ConsoleCommandContext context) => Last is { } duels
         ? string.Join("\n", context.Selected.Select(duels.Describe).DefaultIfEmpty("Nobody is selected").Append($"patches: {Patches.Patches.Report}")) : "No world";
 
-    static Duels? _last;
+    static WeakReference<Duels>? _last;
+    static Duels? Last => _last is { } weak && weak.TryGetTarget(out var duels) ? duels : null;
 
     string Describe(CharacterId id)
     {
@@ -405,10 +428,14 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
     string Marked(CharacterId id) => _marks?.GetValueOrDefault(id) is { } m ? FormattableString.Invariant(
         $"{(m.Flow > 0 ? $"flow {m.Flow:0.00} " : "")}{(m.Chain ? "mugen " : "")}{(m.Held > 0 ? $"holds {m.Held} " : "")}{(m.Stacks > 0 ? $"pressed {m.Stacks}" : "")}") : "";
 
-    public void SlowWorld(World world) => _last = this;
+    public void SlowWorld(World world)
+    {
+        if (!ReferenceEquals(Last, this)) _last = new(this);
+    }
 
     public void Hash(ref StateHasher hasher)
     {
+        Span<double> values = stackalloc double[FightMemory.ValueCountFor(_rules.Moves.Cooldowns)];
         foreach (var d in _duelists)
         {
             if (d is null || d is { Paired: false, Memory: null, LeftHanded: false }) continue;
@@ -419,7 +446,11 @@ internal sealed partial class Duels : ICharacterLoadedObserver, IPausedCommandHa
             hasher.Add(d.Stance.Path);
             hasher.Add(d.Stance.Rank);
             hasher.Add(d.LeftHanded);
-            if (d.Memory is not null) foreach (double value in d.Memory.Values()) hasher.Add(value);
+            if (d.Memory is { } memory)
+            {
+                memory.CopyValues(values);
+                foreach (double value in values) hasher.Add(value);
+            }
         }
         foreach (int count in _tally.Counts) hasher.Add(count);
     }

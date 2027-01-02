@@ -8,6 +8,8 @@ internal static class Traces
     static readonly string? File = Environment.GetEnvironmentVariable("NITORYU_TRACE") is { Length: > 0 } file ? file : null;
     static readonly Lock Gate = new();
 
+    internal static bool On => File is not null;
+
     internal static void Write(World world, Func<string> line)
     {
         if (File is null) return;

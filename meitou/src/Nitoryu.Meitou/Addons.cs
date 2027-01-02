@@ -28,8 +28,10 @@ internal sealed class Addons(Action<string> log)
     readonly Lock _lock = new();
     readonly HashSet<(string, int, int, PairWord)> _told = [];
 
+    volatile bool _open = true;
+
     /// <summary>The setting `nitoryu addons`.</summary>
-    internal bool Open { get; set; } = true;
+    internal bool Open { get => _open; set => _open = value; }
 
     internal bool Heard => Open && _listeners.Length > 0;
     internal bool Filters => Open && _filters.Length > 0;

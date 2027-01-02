@@ -215,6 +215,9 @@ static class Rules
         var copy = new PickMemory(2);
         copy.CopyFrom(shared);
         check(copy.Values().SequenceEqual(shared.Values()), "choice: a copy is the same");
+        var pickValues = new double[shared.ValueCount];
+        shared.CopyValues(pickValues);
+        check(pickValues.SequenceEqual(shared.Values()), "choice: the copied values are the same");
     }
 
     static void Fight(Action<bool, string> check)
@@ -250,6 +253,9 @@ static class Rules
         check(m.MaySplit(1, 1, 0) && !m.MaySplit(1, 1, 10) && m.MaySplit(1, 2, 10), "fight: one split a blow");
         m.ScissorFirst(3, 2, off: false, 0);
         check(m.ScissorSecond(Default, 3, off: false, 1) == -1 && m.ScissorSecond(Default, 3, off: true, 1) == 2 && m.ScissorSecond(Default, 3, off: true, 1) == -1, "fight: Scissor is for the other blade, once");
+        var fightValues = new double[m.ValueCount];
+        m.CopyValues(fightValues);
+        check(fightValues.SequenceEqual(m.Values()), "fight: the copied values are the same");
     }
 
     static void Lessons(Action<bool, string> check)

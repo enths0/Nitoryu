@@ -24,49 +24,115 @@ internal sealed record WeaponTraits(WeaponFacts Facts, float Length, bool Bare, 
 /// <summary>Everything the player and other mods can set, read at start and after a change on the settings page.</summary>
 internal sealed record Settings(Options Options, IReadOnlyDictionary<string, WeaponTraits> Weapons, Authored Authored)
 {
-    const string Allow = "51-Nitoryu.mod", Refuse = "52-Nitoryu.mod";
-
-    /// <param name="changes">What the player set in the game, over the file: "Section.key" and its value.</param>
-    internal static Settings Read(GameDatabase db, string folder, IReadOnlyDictionary<string, string>? changes = null)
+    internal sealed class Store(GameDatabase db, string folder)
     {
-        var constants = db.OfType(FcsRecordType.Constants).FirstOrDefault(r => r.StringId == "110-gamedata.quack");
-        var ini = IniFile.Read(Path.Combine(folder, "Nitoryu.ini"));
-        var options = new Options(changes is { Count: > 0 } ? ini.With(changes) : ini, s => constants is null ? null : Value(constants, s));
-        return new(options, ReadWeapons(db, options), new Authored(db, options.Ini));
-    }
+        const string Allow = "51-Nitoryu.mod", Refuse = "52-Nitoryu.mod";
+        readonly string _path = Path.Combine(folder, "Nitoryu.ini");
+        IniFile? _base;
+        DateTime _baseStamp;
+        long _baseLength;
+        bool _baseExists;
+        int _revision;
+        GameRecord? _constants;
+        bool _constantsRead;
+        readonly HashSet<string> _allow = [], _refuse = [];
+        bool _listsRead;
+        RawWeapon[]? _rawWeapons;
+        Authored? _authored;
+        string? _authoredSig;
 
-    static string? Value(GameRecord r, Setting s) => s.Type switch
-    {
-        SettingType.Curve or SettingType.List or SettingType.Text => r.Strings.TryGetValue(s.FcsKey, out var text) ? text : null,
-        SettingType.Bool => r.Bools.TryGetValue(s.FcsKey, out bool on) ? on ? "1" : "0" : null,
-        _ => r.Floats.TryGetValue(s.FcsKey, out float f) ? f.ToString("G9", CultureInfo.InvariantCulture)
-            : r.Ints.TryGetValue(s.FcsKey, out int i) ? i.ToString(CultureInfo.InvariantCulture) : null,
-    };
+        sealed record RawWeapon(string Id, int Category, bool TwoHandedOnly, float Length, bool Bare, float OffHandDamage, float Training, WeaponRecord? Own);
 
-    static Dictionary<string, WeaponTraits> ReadWeapons(GameDatabase db, Options options)
-    {
-        var rules = new StanceRules(options);
-        HashSet<string> Listed(string vendor) => db.Find(vendor)?.GetReferences("weapons").Select(r => r.TargetStringId).ToHashSet() ?? [];
-        var (allowed, refused) = (Listed(Allow), Listed(Refuse));
-        var (iniAllow, iniRefuse) = (options.Ini.Ids("Weapons", "allow"), options.Ini.Ids("Weapons", "refuse"));
-        var weapons = new Dictionary<string, WeaponTraits>();
-        foreach (var record in db.OfType(FcsRecordType.Weapon))
+        internal int FileRevision => _revision;
+
+        IniFile BaseIni()
         {
-            string id = record.StringId;
-            var data = WeaponData.From(record);
-            var fields = new Fields(record);
-            var own = iniRefuse.Contains(id) ? WeaponRecord.Refused : iniAllow.Contains(id) ? WeaponRecord.Allowed
-                : fields.Int("nitoryu dual wield") switch
-                {
-                    1 => WeaponRecord.Allowed,
-                    2 => WeaponRecord.Refused,
-                    _ => refused.Contains(id) ? WeaponRecord.Refused : allowed.Contains(id) ? WeaponRecord.Allowed : WeaponRecord.ByCategory,
-                };
-            weapons[id] = new(new WeaponFacts(data.SkillCategory, own, Fighter.NeedsBothArms(data), rules.Allows(data.SkillCategory)),
-                fields.Float("nitoryu pair length") is > 0 and var length ? length : data.Length, record.GetPath("bare sword").Length > 0,
-                Math.Max(0, fields.Float("nitoryu off hand damage") ?? 1), Math.Max(0, fields.Float("nitoryu dual wielding xp") ?? 1));
+            var info = new FileInfo(_path);
+            bool exists = info.Exists;
+            DateTime stamp = exists ? info.LastWriteTimeUtc : default;
+            long length = exists ? info.Length : 0;
+            if (_base is null || exists != _baseExists || exists && (stamp != _baseStamp || length != _baseLength))
+            {
+                _base = IniFile.Read(_path);
+                (_baseStamp, _baseLength, _baseExists) = (stamp, length, exists);
+                _revision++;
+            }
+            return _base;
         }
-        return weapons;
+
+        /// <param name="changes">What the player set in the game, over the file: "Section.key" and its value.</param>
+        internal Settings Read(IReadOnlyDictionary<string, string>? changes = null)
+        {
+            var ini = BaseIni();
+            var options = new Options(changes is { Count: > 0 } ? ini.With(changes) : ini, Fcs);
+            return new(options, ReadWeapons(options), AuthoredOf(options.Ini));
+        }
+
+        string? Fcs(Setting s)
+        {
+            if (!_constantsRead)
+            {
+                _constants = db.OfType(FcsRecordType.Constants).FirstOrDefault(r => r.StringId == "110-gamedata.quack");
+                _constantsRead = true;
+            }
+            return _constants is null ? null : Value(_constants, s);
+        }
+
+        static string? Value(GameRecord r, Setting s) => s.Type switch
+        {
+            SettingType.Curve or SettingType.List or SettingType.Text => r.Strings.TryGetValue(s.FcsKey, out var text) ? text : null,
+            SettingType.Bool => r.Bools.TryGetValue(s.FcsKey, out bool on) ? on ? "1" : "0" : null,
+            _ => r.Floats.TryGetValue(s.FcsKey, out float f) ? f.ToString("G9", CultureInfo.InvariantCulture)
+                : r.Ints.TryGetValue(s.FcsKey, out int i) ? i.ToString(CultureInfo.InvariantCulture) : null,
+        };
+
+        RawWeapon[] RawWeapons()
+        {
+            if (_rawWeapons is not null) return _rawWeapons;
+            if (!_listsRead)
+            {
+                HashSet<string> Listed(string vendor) => db.Find(vendor)?.GetReferences("weapons").Select(r => r.TargetStringId).ToHashSet() ?? [];
+                _allow.UnionWith(Listed(Allow));
+                _refuse.UnionWith(Listed(Refuse));
+                _listsRead = true;
+            }
+            var list = new List<RawWeapon>();
+            foreach (var record in db.OfType(FcsRecordType.Weapon))
+            {
+                var data = WeaponData.From(record);
+                var fields = new Fields(record);
+                WeaponRecord? own = fields.Int("nitoryu dual wield") switch { 1 => WeaponRecord.Allowed, 2 => WeaponRecord.Refused, _ => null };
+                list.Add(new(record.StringId, data.SkillCategory, Fighter.NeedsBothArms(data),
+                    fields.Float("nitoryu pair length") is > 0 and var length ? length : data.Length, record.GetPath("bare sword").Length > 0,
+                    Math.Max(0, fields.Float("nitoryu off hand damage") ?? 1), Math.Max(0, fields.Float("nitoryu dual wielding xp") ?? 1), own));
+            }
+            return _rawWeapons = [.. list];
+        }
+
+        Dictionary<string, WeaponTraits> ReadWeapons(Options options)
+        {
+            var rules = new StanceRules(options);
+            var ini = options.Ini;
+            var (iniAllow, iniRefuse) = (ini.Ids("Weapons", "allow"), ini.Ids("Weapons", "refuse"));
+            var raw = RawWeapons();
+            var weapons = new Dictionary<string, WeaponTraits>(raw.Length);
+            foreach (var w in raw)
+            {
+                var own = iniRefuse.Contains(w.Id) ? WeaponRecord.Refused : iniAllow.Contains(w.Id) ? WeaponRecord.Allowed
+                    : w.Own ?? (_refuse.Contains(w.Id) ? WeaponRecord.Refused : _allow.Contains(w.Id) ? WeaponRecord.Allowed : WeaponRecord.ByCategory);
+                weapons[w.Id] = new(new WeaponFacts(w.Category, own, w.TwoHandedOnly, rules.Allows(w.Category)), w.Length, w.Bare, w.OffHandDamage, w.Training);
+            }
+            return weapons;
+        }
+
+        Authored AuthoredOf(IniFile ini)
+        {
+            string sig = string.Join('\u001f', ini.Text("NPC", "opt_in"), ini.Text("NPC", "skill"), ini.Text("NPC", "path"));
+            if (_authored is not null && _authoredSig == sig) return _authored;
+            _authored = new Authored(db, ini);
+            _authoredSig = sig;
+            return _authored;
+        }
     }
 }
 

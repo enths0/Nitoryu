@@ -70,12 +70,25 @@ internal sealed partial class Duels : ISnapshotSource
     internal SheetsView? Sheets(World world)
     {
         if (Stopped) return null;
+        int count = Math.Min(_duelists.Length, world.Characters.HighWater);
+        if (_sheets is { Sheets.Count: var wasCount } last)
+        {
+            int seen = 0;
+            bool same = true;
+            for (int i = 0; i < count; i++)
+            {
+                if (_duelists[i] is not { Sheet: { } sheet } d || world.Characters.IdOf(i) != d.Id) continue;
+                seen++;
+                if (!same) continue;
+                if (!last.Sheets.TryGetValue(d.Id, out var was) || was != sheet) same = false;
+            }
+            if (same && seen == wasCount) return last;
+        }
         Dictionary<CharacterId, Sheet>? sheets = null;
-        for (int i = 0; i < Math.Min(_duelists.Length, world.Characters.HighWater); i++)
-            if (_duelists[i] is { Sheet: { } sheet } d) (sheets ??= []).TryAdd(d.Id, sheet);
+        for (int i = 0; i < count; i++)
+            if (_duelists[i] is { Sheet: { } sheet } d && world.Characters.IdOf(i) == d.Id) (sheets ??= []).TryAdd(d.Id, sheet);
         if (sheets is null) return _sheets = null;
-        return _sheets is { } last && last.Sheets.Count == sheets.Count && sheets.All(s => last.Sheets.TryGetValue(s.Key, out var was) && was == s.Value)
-            ? last : _sheets = new(sheets);
+        return _sheets = new(sheets);
     }
 
     SheetsView? _sheets;
@@ -165,16 +178,19 @@ internal sealed partial class Duels : ISnapshotSource
         ref readonly var s = ref _combat._write[slot];
         bool down = O.On(SettingId.YieldToReactions) && (CharacterFacts.Down(cold) || s.Down || !cold.CarriedBy.IsNone);
         var play = d.FightsLeft ? ArmsPlay.Left : down ? ArmsPlay.Mirror : PlayOf(world, d, s);
-        long Seen(long tick) => tick >= 0 && Now(world) - At(world, tick) < EventMs ? tick : -1;
+        double now = Now(world);
         var frame = new GuardFrame(0, play)
         {
-            Rank = d.Stance.Rank, Down = down, Foreign = d.Foreign, Parry = Seen(d.ParryTick), ParryBehind = d.ParryBehind, Blocked = Seen(d.BlockTick), BlockedBehind = d.BlockBehind,
-            Struck = Seen(d.StruckTick), Hands = d.Hands?.Clip, HandsAge = d.Hands is { Clip: not null } hands ? hands.Age(Now(world)) : 0,
+            Rank = d.Stance.Rank, Down = down, Foreign = d.Foreign, Parry = Seen(world, d.ParryTick, now), ParryBehind = d.ParryBehind,
+            Blocked = Seen(world, d.BlockTick, now), BlockedBehind = d.BlockBehind, Struck = Seen(world, d.StruckTick, now),
+            Hands = d.Hands?.Clip, HandsAge = d.Hands is { Clip: not null } hands ? hands.Age(now) : 0,
         };
         if (play != ArmsPlay.Block) return frame with { BlockDirection = d.EventDirection };
         var (direction, face) = Threat(world, slot, s);
         return frame with { BlockDirection = direction, BlockFace = face, Coin = (Rng.Hash(world.Seed, d.Key, _rules.Purpose, (ulong)(uint)s.ReactStart) & 1) != 0 };
     }
+
+    long Seen(World world, long tick, double now) => tick >= 0 && now - At(world, tick) < EventMs ? tick : -1;
 
     ArmsPlay PlayOf(World world, Duelist d, in CombatSlot s)
     {

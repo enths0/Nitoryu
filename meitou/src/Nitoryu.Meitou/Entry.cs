@@ -36,11 +36,12 @@ public sealed class Entry : IMod, IModDataPhase, INitoryu
     {
         OtherPorts.Yield(context.Name, context.Folder);
         var texts = Texts.Read(context.Folder, context.Language);
-        var file = Settings.Read(context.Data, context.Folder);
+        var store = new Settings.Store(context.Data, context.Folder);
+        var file = store.Read();
         var menu = new SettingsPage(file.Options);
         if (!context.Language.StartsWith("en", StringComparison.OrdinalIgnoreCase)) context.AddTranslations(context.Language, SettingsPage.Translations(texts));
         var group = context.AddSettings(menu);   // sets what the player changed before
-        var settings = Settings.Read(context.Data, context.Folder, menu.Changes);
+        var settings = store.Read(menu.Changes);
         foreach (string problem in settings.Options.Problems) context.Log(problem);
         string[] set = [.. SettingTable.All.Where(x => settings.Options.Source(x.Id) != SettingSource.Default)
             .Select(x => $"{x.FcsKey} = {settings.Options.Value(x.Id)} ({settings.Options.Source(x.Id)})")];
@@ -49,8 +50,8 @@ public sealed class Entry : IMod, IModDataPhase, INitoryu
             context.Log("settings page: " + (changes.Count == 0 ? "nothing is changed" : string.Join("; ", changes.Select(c => $"{c.Key} = {c.Value}"))));
         if (menu.Changes.Count > 0) Page(menu.Changes);
         var techniques = context.Population.Combat.Techniques;
-        MoveBook Moves(Settings set) =>
-            new(techniques.Select((t, i) => (i, (IRecordFields)new Fields(context.Data.Find(t.StringId)!), IsPrivate(t))), set.Options.Ini);
+        var techniqueFields = techniques.Select((t, i) => (i, (IRecordFields)new Fields(context.Data.Find(t.StringId)!), IsPrivate(t))).ToArray();
+        MoveBook Moves(Settings set) => new(techniqueFields, set.Options.Ini);
         var rules = _rules = new Rules(settings, Moves(settings), techniques, texts, context.RngPurpose) { Addons = new(context.Log) };
         foreach (string id in rules.Moves.Ignored) context.Log($"{id} is marked as a move of ours but a weapon can draw it: ignored");
 
@@ -59,18 +60,38 @@ public sealed class Entry : IMod, IModDataPhase, INitoryu
         rules.Skill = page.Skill(SkillId);
         // Hidden by the player: levels are still kept and trained, only the stats window does not list it.
         if (settings.Options.Ini.On("Stats", "show")) rules.Skill = context.AddSkill(rules.Skill);
-        void Take(IReadOnlyDictionary<string, string> changes)
+        int moveRevision = store.FileRevision;
+        static bool KeyIn(string key, ReadOnlySpan<string> sections)
         {
-            var now = Settings.Read(context.Data, context.Folder, changes);
-            rules.Set(now, Moves(now));
-            BladePose.Set(PoseRules.Read(now.Options));
+            foreach (string section in sections)
+                if (key.StartsWith(section, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+        static bool Changed(IReadOnlyDictionary<string, string> before, IReadOnlyDictionary<string, string> after, ReadOnlySpan<string> sections)
+        {
+            foreach (var (key, value) in after)
+                if (KeyIn(key, sections) && before.GetValueOrDefault(key) != value) return true;
+            foreach (var key in before.Keys)
+                if (KeyIn(key, sections) && !after.ContainsKey(key)) return true;
+            return false;
+        }
+        void Take(IReadOnlyDictionary<string, string> changes, IReadOnlyDictionary<string, string> before)
+        {
+            var now = store.Read(changes);
+            bool reloaded = store.FileRevision != moveRevision;
+            moveRevision = store.FileRevision;
+            rules.Set(now, reloaded || Changed(before, changes, ["Moves.", "Animations.", "Test."]) ? Moves(now) : rules.Moves);
+            if (reloaded || Changed(before, changes, ["OffHand.", "Animations.", "Guard.", "Test."]))
+                BladePose.Set(PoseRules.Read(now.Options));
             Page(menu.Changes);
         }
         var taken = menu.Changes;
         rules.Take = changes =>
         {
             if (changes.Count == taken.Count && changes.All(c => taken.GetValueOrDefault(c.Key) == c.Value)) return false;
-            Take(taken = changes);
+            var before = taken;
+            taken = changes;
+            Take(changes, before);
             return true;
         };
         var joined = new Joined(rules, () => menu.Changes, context.Log);

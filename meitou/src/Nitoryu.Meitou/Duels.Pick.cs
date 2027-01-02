@@ -14,14 +14,21 @@ internal sealed partial class Duels
 
     sealed class Asker
     {
-        internal Duels Duels = null!;
-        internal World World = null!;
+        internal Duels? Duels;
+        internal World? World;
+        internal WeakReference<Duels>? DraftOwner;
         internal Duelist? Who;
         internal int Slot, Sequence;
         internal bool Asked, Left;
         internal float Gap;
         internal PickMemory Draft = null!;
         internal readonly Draws Draws = new();
+
+        internal void Reset()
+        {
+            (Duels, World, Who, Left) = (null, null, null, false);
+            Draws.Release();
+        }
     }
 
     /// <summary>Before the game starts an attack of this fighter.</summary>
@@ -31,27 +38,39 @@ internal sealed partial class Duels
         asker.Left = At(slot) is { FightsLeft: true };
         asker.Who = At(slot) is { Dual: true } d ? d : null;
         if (asker.Who is null && !asker.Left) return;
-        if (!ReferenceEquals(asker.Duels, this)) (asker.Duels, asker.Draft) = (this, new(_rules.Moves.Cooldowns));
+        asker.Duels = this;
+        if (asker.DraftOwner is not { } owner || !owner.TryGetTarget(out var same) || !ReferenceEquals(same, this))
+        {
+            asker.Draft = new(_rules.Moves.Cooldowns);
+            asker.DraftOwner = new(this);
+        }
         (asker.World, asker.Slot, asker.Sequence, asker.Asked) = (world, slot, s.AttackSeq, false);
     }
 
     /// <summary>After it. The choice counts only when the attack really started: a refused one is asked again with the same rolls.</summary>
     internal static void Asked(in CombatSlot s)
     {
-        if (_asker is { Left: true } left)
+        if (_asker is not { } asker) return;
+        try
         {
-            left.Left = false;
-            var (tech, number) = (s.AttackTech, s.AttackSeq);
-            if (number != left.Sequence) Traces.Write(left.World, () => $"attack {left.Slot} {number} {left.Duels._rules.Techniques[tech].StringId.Replace(' ', '_')} 0 Left 0 0");
+            if (asker.Left)
+            {
+                asker.Left = false;
+                var (tech, number) = (s.AttackTech, s.AttackSeq);
+                if (number != asker.Sequence && asker.World is { } leftWorld && asker.Duels is { } leftDuels && Traces.On)
+                    Traces.Write(leftWorld, () => $"attack {asker.Slot} {number} {leftDuels._rules.Techniques[tech].StringId.Replace(' ', '_')} 0 Left 0 0");
+            }
+            if (asker.Who is not { } d || asker.Duels is not { } duels || asker.World is not { } world) return;
+            asker.Who = null;
+            if (!asker.Asked || s.AttackSeq == asker.Sequence) return;
+            duels.MemoryOf(d).Pick.CopyFrom(asker.Draft);
+            d.Played = asker.Draft.Played;
+            var (sequence, technique, ticks) = (s.AttackSeq, s.AttackTech, s.AttackTicks);
+            if (duels._rules.Moves.Of(technique) is { Kind: MoveKind.Finisher or MoveKind.Opener } special) duels.Started(d, special);
+            if (Traces.On)
+                Traces.Write(world, () => $"attack {asker.Slot} {sequence} {duels._rules.Techniques[technique].StringId.Replace(' ', '_')} {ticks} {KindOf(duels._rules.Moves.Of(technique))} {(int)d.Stance.Path} {(int)asker.Gap}");
         }
-        if (_asker is not { Who: { } d } asker) return;
-        asker.Who = null;
-        if (!asker.Asked || s.AttackSeq == asker.Sequence) return;
-        asker.Duels.MemoryOf(d).Pick.CopyFrom(asker.Draft);
-        d.Played = asker.Draft.Played;
-        var (sequence, technique, ticks) = (s.AttackSeq, s.AttackTech, s.AttackTicks);
-        if (asker.Duels._rules.Moves.Of(technique) is { Kind: MoveKind.Finisher or MoveKind.Opener } special) asker.Duels.Started(d, special);
-        Traces.Write(asker.World, () => $"attack {asker.Slot} {sequence} {asker.Duels._rules.Techniques[technique].StringId.Replace(' ', '_')} {ticks} {KindOf(asker.Duels._rules.Moves.Of(technique))} {(int)d.Stance.Path} {(int)asker.Gap}");
+        finally { asker.Reset(); }
     }
 
     static string KindOf(Move? move) => move is null ? "Game" : move.Kind != MoveKind.Single ? move.Kind.ToString() : move.MainHand ? "Main" : "Off";
@@ -65,16 +84,16 @@ internal sealed partial class Duels
     /// <summary>The game drew an attack: ours takes its place. False: this pick is not ours to make.</summary>
     internal static bool Choose(IReadOnlyList<CombatTechnique> all, in AttackQuery query, ref int pick, ref float reach)
     {
-        if (_asker is not { Who: { } d } asker || query.Animal || query.Prone) return false;
+        if (_asker is not { Who: { } d, Duels: { } duels, World: not null } asker || query.Animal || query.Prone) return false;
         asker.Who = null;   // the game's own chooser is asked again below
-        try { asker.Duels.Choose(asker, d, all, query, ref pick, ref reach); }
+        try { duels.Choose(asker, d, all, query, ref pick, ref reach); }
         finally { asker.Who = d; }
         return true;
     }
 
     void Choose(Asker asker, Duelist d, IReadOnlyList<CombatTechnique> all, in AttackQuery query, ref int pick, ref float reach)
     {
-        var world = asker.World;
+        var world = asker.World!;
         double now = Now(world);
         ref readonly var slot = ref _combat._read[asker.Slot];
         var foe = At(slot.TargetSlot);
@@ -118,6 +137,13 @@ internal sealed partial class Duels
             (_duels, _who, _all, _query, First) = (duels, d, all, query, first);
             (_seed, _key, _counter) = (world.Seed, d.Key, (ulong)(uint)(sequence + 1) << 16);
             (_skill, _weighed) = (duels._rules.Stance.PoolSkill(d.Stance), false);
+        }
+
+        internal void Release()
+        {
+            (_duels, _who, _all) = (null!, null!, null!);
+            _query = default;
+            _weighed = false;
         }
 
         public int First { get; private set; }

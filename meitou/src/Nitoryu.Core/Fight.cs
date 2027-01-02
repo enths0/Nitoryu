@@ -199,6 +199,55 @@ public sealed class FightMemory(int cooldowns)
         return part;
     }
 
+    /// <summary>How many values a fight memory with this many cooldowns gives in <see cref="Values"/> and <see cref="CopyValues"/>.</summary>
+    public static int ValueCountFor(int cooldowns) => PickMemory.ValueCountFor(cooldowns) + 4 * 4 + 22 + 8 + 6 * 2;
+
+    /// <summary>How many values <see cref="Values"/> and <see cref="CopyValues"/> give.</summary>
+    public int ValueCount => Pick.ValueCount + 58;
+
+    /// <summary>The values of <see cref="Values"/> into a buffer of <see cref="ValueCount"/> places, without building a list.</summary>
+    public void CopyValues(Span<double> values)
+    {
+        int at = 0;
+        Pick.CopyValues(values);
+        at += Pick.ValueCount;
+        foreach (var b in _blows)
+        {
+            values[at++] = b.From;
+            values[at++] = b.Technique;
+            values[at++] = b.Blow;
+            values[at++] = b.At;
+        }
+        values[at++] = _nextBlow;
+        values[at++] = _blocked;
+        values[at++] = _blockedAt;
+        values[at++] = _mainBlockAt;
+        values[at++] = _parriedAt;
+        values[at++] = Master;
+        values[at++] = _stacks;
+        values[at++] = _points;
+        values[at++] = _stackedAt;
+        foreach (double value in _aimed) values[at++] = value;
+        values[at++] = _flowFrom;
+        values[at++] = _flowEnd;
+        foreach (var a in _attackers)
+        {
+            values[at++] = a.From;
+            values[at++] = a.At;
+        }
+        values[at++] = _newest.From;
+        values[at++] = _newest.At;
+        values[at++] = _older.From;
+        values[at++] = _older.At;
+        values[at++] = _splitAt;
+        values[at++] = _splitSwing;
+        values[at++] = _splitBlow;
+        values[at++] = _first.Victim;
+        values[at++] = _first.Part;
+        values[at++] = _first.Off ? 1 : 0;
+        values[at++] = _first.At;
+    }
+
     /// <summary>For a hash of the world's state.</summary>
     public IEnumerable<double> Values() =>
     [
